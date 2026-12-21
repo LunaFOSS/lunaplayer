@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible problem in Luna Player.
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: App and device
+      description: Luna Player version and build number from Settings → About, Android version, and device model.
+    validations:
+      required: true
+  - type: input
+    id: audio
+    attributes:
+      label: Audio source and output
+      description: If relevant, include format, storage location type, and whether you used the speaker, wired output, or Bluetooth.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include what you expected to happen and what you observed.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or screenshots
+      description: Optional. Remove personal paths, filenames, and media metadata before sharing logs or screenshots.

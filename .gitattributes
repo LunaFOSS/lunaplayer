@@ -1,0 +1,24 @@
+* text=auto
+*.java text eol=lf
+*.xml text eol=lf
+*.pro text eol=lf
+*.kt text eol=lf
+*.kts text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+gradlew text eol=lf
+*.bat text eol=crlf
+*.apk binary
+*.jar binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.zip binary
+*.flac binary
+*.wav binary
+*.mp3 binary
+*.aac binary
+*.m4a binary

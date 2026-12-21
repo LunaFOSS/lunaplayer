@@ -1,0 +1,15 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_outline" android:clipToOutline="true">
+    <ImageView android:id="@+id/widget_background" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/widget_backdrop" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop" android:importantForAccessibility="no" android:visibility="gone" />
+    <ImageView android:id="@+id/widget_artwork" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop" android:contentDescription="@string/widget_open_player" />
+    <ImageView android:id="@+id/widget_artwork_fit" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:visibility="gone" android:contentDescription="@string/widget_open_player" />
+    <FrameLayout android:id="@+id/widget_placeholder" android:layout_width="match_parent" android:layout_height="match_parent" android:paddingBottom="96dp" android:importantForAccessibility="no">
+        <ImageView android:id="@+id/widget_placeholder_icon" android:importantForAccessibility="no" android:layout_width="56dp" android:layout_height="56dp" android:layout_gravity="center" android:src="@drawable/widget_artwork" android:alpha="0.35" />
+    </FrameLayout>
+    <ImageView android:id="@+id/widget_dim" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/widget_scrim" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <LinearLayout android:id="@+id/widget_content" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="bottom|center_horizontal" />
+    <LinearLayout android:id="@+id/widget_settings_slot" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="top|end">
+        <ImageButton android:id="@+id/widget_configure" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="top|end" android:background="@drawable/widget_touch" android:padding="0dp" android:src="@drawable/widget_settings" android:contentDescription="@string/widget_customize" />
+    </LinearLayout>
+</FrameLayout>

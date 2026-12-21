@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- The crescent stays transparent when the launcher tints the monochrome layer. -->
+    <path
+        android:fillColor="#81E2D0"
+        android:fillType="evenOdd"
+        android:pathData="M56,30C56,26 58,25 62,26L74,30Q79,31.65 79,37V45Q79,49 75,47.67L66,44.67V61A19,19 0,1 1,56,44.27Z M50,49a12,12 0,1 0,8,20a12.5,12.5 0,0 1,-8,-20Z" />
+</vector>

@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest a change to Luna Player.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: Describe your listening or library workflow and where you get stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: How should it work?
+      description: Mention any settings, gestures, file types or devices that matter. Remove personal information from examples.

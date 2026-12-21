@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider android:name="com.lunaplayer.app.PlaybackFixtureProvider"
+            android:authorities="com.lunaplayer.app.test.playback"
+            android:exported="true" android:grantUriPermissions="true" />
+        <provider android:name="com.lunaplayer.app.ExternalPlaybackSenderActivity$AudioProvider"
+            android:authorities="com.lunaplayer.app.test.external-audio"
+            android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name="com.lunaplayer.app.ExternalPlaybackSenderActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name="com.lunaplayer.app.MusicShareCaptureActivity"
+            android:label="Luna music share capture" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.lunaplayer.app.SearchCaptureActivity"
+            android:label="Luna search capture" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.WEB_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.lunaplayer.app.OtherSearchCaptureActivity"
+            android:label="Luna second search capture" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.WEB_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
