@@ -39,7 +39,7 @@ private enum class SettingsPage(val title: String, val summary: String, val icon
     LIBRARY("Library & scanning", "Audio sources, folders and scan filters", Icons.Outlined.LibraryMusic),
     RULES("Playback rules", "Podcast mode, shuffle exclusions and saved positions", Icons.AutoMirrored.Outlined.PlaylistPlay),
     WIDGETS("Home screen widgets", "Add a widget or change its layout and controls", Icons.Outlined.Widgets),
-    TRANSFER("Export and import", "App settings, appearance profiles and audio presets", Icons.AutoMirrored.Outlined.CompareArrows),
+    TRANSFER("Export and import", "Settings, favorites, playlists and saved setups", Icons.AutoMirrored.Outlined.CompareArrows),
     LOGGING("Local logging", "Record, review and export diagnostics on this device", Icons.Outlined.BugReport),
     ABOUT("About", "Version, build, source and open source licenses", Icons.Outlined.Info),
 }
@@ -62,7 +62,7 @@ private val settingsSearchItems by lazy {
         SettingsSearchItem("Shuffle exclusions", "Playback rules", "skip exclude folder", "action:shuffle"),
         SettingsSearchItem("Remembered positions", "Playback rules", "resume reset saved progress", "action:positions"),
         SettingsSearchItem("Home screen widgets", "Widgets", "artwork compact background buttons placement customize", "local:WIDGETS"),
-        SettingsSearchItem("Export and import", "Settings", "backup restore file settings playback appearance sound", "Transfer"),
+        SettingsSearchItem("Export and import", "Settings", "backup restore file settings playback appearance sound favorites playlists bookmarks history widgets queue scan rules profiles presets", "Transfer"),
         SettingsSearchItem("Audio presets", "Export and import", "equalizer APO JSON sound", "Transfer/Presets"),
         SettingsSearchItem("Open source licenses", "About", "legal copyright dependencies third-party third party notices GPL libraries licences open-source", "action:licenses"),
         SettingsSearchItem("App version", "About", "Luna Player release build number github source code", "local:ABOUT"),

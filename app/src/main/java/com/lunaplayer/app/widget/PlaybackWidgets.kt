@@ -386,6 +386,14 @@ object PlaybackWidgets {
         Intent(context, WidgetConfigurationActivity::class.java).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+    internal fun placed(context: Context, ids: IntArray, artwork: Boolean, finished: () -> Unit) {
+        scope.launch {
+            try { WidgetPreferences.placed(context, ids, artwork) }
+            catch (failure: Exception) { DebugLog.event("Widgets", "Could not apply restored widget layout", failure) }
+            refresh(context, finished)
+        }
+    }
+
     internal fun changeInstances(context: Context, oldIds: IntArray, newIds: IntArray?, finished: () -> Unit) {
         scope.launch {
             try {
@@ -431,14 +439,19 @@ open class PlayerWidgetProvider : AppWidgetProvider() {
                 if (restored) intent.getIntArrayExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS) ?: intArrayOf() else null) { pending.finish() }
             return
         }
-        if (intent.action in setOf(AppWidgetManager.ACTION_APPWIDGET_UPDATE,
-                AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED, AppWidgetManager.ACTION_APPWIDGET_ENABLED,
-                AppWidgetManager.ACTION_APPWIDGET_RESTORED)) {
+        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE) {
+            val pending = goAsync()
+            val ids = intent.getIntArrayExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS) ?: intArrayOf()
+            PlaybackWidgets.placed(context, ids, this is ArtworkPlayerWidget) { pending.finish() }
+            return
+        }
+        if (intent.action in setOf(AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED, AppWidgetManager.ACTION_APPWIDGET_ENABLED)) {
             val pending = goAsync()
             PlaybackWidgets.refresh(context) { pending.finish() }
         } else super.onReceive(context, intent)
     }
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = PlaybackWidgets.refresh(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
+        PlaybackWidgets.placed(context, ids, this is ArtworkPlayerWidget) {}
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) = PlaybackWidgets.refresh(context)
     override fun onEnabled(context: Context) = PlaybackWidgets.refresh(context)
 }

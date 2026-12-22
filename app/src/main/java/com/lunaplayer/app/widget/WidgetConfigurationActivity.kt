@@ -103,11 +103,11 @@ class WidgetConfigurationActivity : ComponentActivity() {
                 } else {
                     val artworkProvider = info.provider == ComponentName(this, ArtworkPlayerWidget::class.java)
                     val initial by produceState<WidgetAppearance?>(null, id) {
-                        value = withContext(Dispatchers.IO) { WidgetPreferences.read(applicationContext, id, artworkProvider) }
+                        value = withContext(Dispatchers.IO) { WidgetPreferences.draft(applicationContext, id, artworkProvider) }
                     }
                     initial?.let { appearance ->
                         WidgetEditor(id, artworkProvider, appearance, model.saving, model.error, ::finish, onSave = {
-                            model.save(applicationContext, id, it)
+                            model.save(applicationContext, id, it, artworkProvider)
                         })
                     }
                 }
@@ -126,12 +126,12 @@ internal class WidgetConfigurationModel : ViewModel() {
     var completedId by mutableStateOf<Int?>(null)
         private set
 
-    fun save(context: Context, id: Int, appearance: WidgetAppearance) {
+    fun save(context: Context, id: Int, appearance: WidgetAppearance, artwork: Boolean? = null) {
         if (saving) return
         saving = true; error = null
         val app = context.applicationContext
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { runCatching { WidgetPreferences.save(app, id, appearance) }.getOrDefault(false) }
+            val saved = withContext(Dispatchers.IO) { runCatching { WidgetPreferences.save(app, id, appearance, artwork) }.getOrDefault(false) }
             if (!saved) {
                 error = "Could not save widget settings. Try again."; saving = false
                 return@launch
@@ -151,9 +151,12 @@ internal class WidgetConfigurationModel : ViewModel() {
 private fun WidgetChooser(onBack: () -> Unit, onSelect: (Int) -> Unit) {
     val context = LocalContext.current
     val manager = remember(context) { AppWidgetManager.getInstance(context) }
+    val waiting by produceState(0 to 0, context) {
+        value = withContext(Dispatchers.IO) { WidgetPreferences.waitingCounts(context) }
+    }
     val instances = remember(manager) {
         listOf(CompactPlayerWidget::class.java to "Compact widget", ArtworkPlayerWidget::class.java to "Artwork widget")
-            .flatMap { (provider, label) -> manager.getAppWidgetIds(ComponentName(context, provider)).mapIndexed { index, id ->
+            .flatMap { (provider, label) -> manager.getAppWidgetIds(ComponentName(context, provider)).sorted().mapIndexed { index, id ->
                 id to "$label ${index + 1}"
             } }
     }
@@ -165,7 +168,12 @@ private fun WidgetChooser(onBack: () -> Unit, onSelect: (Int) -> Unit) {
         val state = rememberLazyListState()
         Box(Modifier.fillMaxSize().padding(padding)) {
             LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd, top = 16.dp, bottom = 16.dp)) {
-                if (instances.isEmpty()) item { Text("Add a Luna Player widget to your home screen first.") }
+                if (waiting.first + waiting.second > 0) item {
+                    Text("Restored layouts · ${waiting.first} compact · ${waiting.second} artwork",
+                        style = MaterialTheme.typography.titleSmall)
+                    Text("Add widgets of the same type to your home screen to use these layouts in order.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else if (instances.isEmpty()) item { Text("Add a Luna Player widget to your home screen first.") }
                 items(instances, key = { it.first }) { (id, label) ->
                     ListItem(headlineContent = { Text(label) }, supportingContent = { Text("Appearance and controls") },
                         modifier = Modifier.clickable { onSelect(id) })

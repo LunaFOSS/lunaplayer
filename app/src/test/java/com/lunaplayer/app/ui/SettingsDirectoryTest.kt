@@ -5,6 +5,9 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.content.pm.PackageInfoCompat
 import com.lunaplayer.app.data.AppSettings
+import com.lunaplayer.app.data.BackupReview
+import com.lunaplayer.app.data.BackupSummary
+import com.lunaplayer.app.data.TransferRow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -63,9 +66,9 @@ class SettingsDirectoryTest {
 
     @Test fun importPreviewAppliesOnlySelectedSettings() {
         val rows = listOf(
-            com.lunaplayer.app.data.TransferRow("theme", "Interface", "Theme", "dark", "light"),
-            com.lunaplayer.app.data.TransferRow("font", "Interface", "Font", "mono", "serif"),
-            com.lunaplayer.app.data.TransferRow("accent", "Interface", "Accent", "mint", "mint"),
+            TransferRow("theme", "Interface", "Theme", "dark", "light"),
+            TransferRow("font", "Interface", "Font", "mono", "serif"),
+            TransferRow("accent", "Interface", "Accent", "mint", "mint"),
         )
         var selected: Set<String>? = null
         compose.setContent { LunaTheme(AppSettings()) { TransferChoices(rows, "1.0", true, false) { selected = it } } }
@@ -76,6 +79,26 @@ class SettingsDirectoryTest {
         assertNull(selected)
         compose.onNodeWithText("Apply selected (1)").performClick()
         assertEquals(setOf("theme"), selected)
+    }
+
+    @Test fun favoritesAndRecordingAreSelectableIndependentlyWhenCountsMatch() {
+        val favorites = BackupSummary("favorites", "Favorites", "1 track")
+        val rows = listOf(
+            TransferRow("favorites", "Library and listening", "Favorites", favorites, favorites, changed = true),
+            TransferRow("logs.recording", "Local logging", "Record local log", false, true),
+        )
+        var selected: Set<String>? = null
+        compose.setContent { LunaTheme(AppSettings()) {
+            TransferChoices(rows, "1.0", true, false, BackupReview(rows, "1.0")) { selected = it }
+        } }
+        compose.onNodeWithText("Local logging will be enabled", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Local logging").performClick()
+        compose.onNodeWithText("Record local log").performClick()
+        compose.onNodeWithText("Local logging will be enabled", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Library and listening").performClick()
+        compose.onNodeWithText("1 track · Contents differ").assertIsDisplayed()
+        compose.onNodeWithText("Apply selected (1)").performClick()
+        assertEquals(setOf("favorites"), selected)
     }
 
     @Test fun searchFindsAppearanceGroupsAudioBehaviorAndProfilesWithoutMutatingSettings() {

@@ -30,9 +30,11 @@ The library ViewModel and widget artwork worker each register memory callbacks f
 
 `LunaTheme` multiplies Android’s density by the interface scale and the system font scale by the independent text scale. Nested appearance previews remove the outer scale before applying the preview settings.
 
-`data/SettingsTransfer.kt` declares the portable fields in the versioned `lunaplayer.settings` JSON file. It combines library preferences with playback options and active sound settings. Each field or set of related fields has a stable ID. Imports reject unknown IDs, unsupported versions, duplicate keys, invalid values and files over 128 KiB. Decoding and re-encoding the proposed changes checks for invalid settings that a preference reader would otherwise silently normalize.
+`data/SettingsTransfer.kt` maps stable field IDs to settings and validates changes by decoding and re-encoding them. `data/SettingsBackup.kt` streams these preferences and the selected collections, playback state and layouts in a versioned `lunaplayer.settings` JSON document. Both directions enforce a 128 MiB limit. The reader accepts version 1 preferences and version 2 backups and rejects duplicate keys, unknown fields and invalid values.
 
-`ui/SettingsTransferScreen.kt` presents the available settings and compares incoming values with the current state. Applying selected IDs merges them into current settings and uses the normal settings and playback callbacks. Keep paths, catalog data, playback sessions and diagnostic state outside the portable fields. Audio preset imports use the same review controls. Equalizer APO imports preserve unrelated stereo, limiter and ReplayGain settings.
+`SettingsTransfers` keeps the document in `LunaViewModel` through picker visits and rotation. The activity saves only the selection IDs. `ui/SettingsTransferScreen.kt` compares incoming values with the current snapshot. The same review controls support individual audio presets. Equalizer APO imports preserve unrelated stereo, limiter and ReplayGain settings.
+
+`data/BackupLinks.kt` matches references for selected songs against the local library. Review and confirmation both resolve tracks so a rescan cannot silently attach data to a reused Android media ID. Only the library supplies playable sources. Imports merge saved collections, keep the highest listening counters, and restore available queue entries paused on the player looper. The launcher assigns widget IDs, so layouts match by type and order. The local log switch transfers independently of any recorded events.
 
 ## Player and queue
 

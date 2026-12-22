@@ -256,7 +256,57 @@ object AppearanceProfileCodec {
 
 /** One bounded atomic catalog; failed writes retain the previous profiles. All IO stays off main. */
 class AppearanceProfileStore(private val file: File) {
-    companion object { const val MAX_PROFILES = 32; private const val MAX_STORE_BYTES = 512 * 1024; private val mutex = Mutex() }
+    companion object {
+        const val MAX_PROFILES = 32
+        private const val MAX_STORE_BYTES = 512 * 1024
+        private val mutex = Mutex()
+
+        internal fun encodeProfiles(profiles: List<AppearanceProfile>): JSONArray = JSONArray().apply {
+            profiles.forEach {
+                put(JSONObject().put("id", it.id).put("profile", JSONObject(AppearanceProfileCodec.encode(it))))
+            }
+        }
+
+        private fun catalog(profiles: JSONArray): ByteArray {
+            val bytes = JSONObject().put("version", 1).put("profiles", profiles).toString().toByteArray()
+            require(bytes.size <= MAX_STORE_BYTES) { "Saved appearance profiles are too large." }
+            return bytes
+        }
+
+        private fun decodeProfiles(profiles: JSONArray): List<AppearanceProfile> {
+            require(profiles.length() <= MAX_PROFILES) { "Too many appearance profiles." }
+            val ids = mutableSetOf<UUID>()
+            val names = sortedSetOf(String.CASE_INSENSITIVE_ORDER)
+            return List(profiles.length()) { index ->
+                val row = profiles.getJSONObject(index)
+                val id = row.getString("id")
+                val uuid = UUID.fromString(id)
+                require(uuid.toString().equals(id, true) && ids.add(uuid)) { "Invalid or duplicate saved profile ID." }
+                val profile = AppearanceProfileCodec.decode(row.getJSONObject("profile").toString())
+                require(names.add(profile.name)) { "Duplicate appearance profile name." }
+                profile.copy(id = id)
+            }
+        }
+
+        internal fun validateBackup(rows: JSONArray): List<AppearanceProfile> {
+            catalog(rows)
+            val profiles = decodeProfiles(rows)
+            require(sameValue(rows, encodeProfiles(profiles))) { "Invalid appearance profile settings." }
+            return profiles
+        }
+
+        internal fun merged(current: List<AppearanceProfile>, incoming: List<AppearanceProfile>): List<AppearanceProfile> {
+            val result = (current + incoming).associateBy { it.id }.values.toList()
+            require(result.size <= MAX_PROFILES) { "You can save up to $MAX_PROFILES appearance profiles. Free some space first." }
+            val names = sortedSetOf(String.CASE_INSENSITIVE_ORDER)
+            for (profile in result) require(names.add(profile.name)) {
+                "A different profile is named “${profile.name}”. Rename the saved profile or skip appearance profiles."
+            }
+            catalog(encodeProfiles(result))
+            return result
+        }
+    }
+
     suspend fun load(): List<AppearanceProfile> = withContext(Dispatchers.IO) { mutex.withLock { read() } }
     suspend fun save(profile: AppearanceProfile): List<AppearanceProfile> = mutate { profiles ->
         require(profiles.none { it.id != profile.id && it.name.equals(profile.name, ignoreCase = true) }) { "A profile already uses that name." }
@@ -264,13 +314,12 @@ class AppearanceProfileStore(private val file: File) {
         profiles.filterNot { it.id == profile.id } + profile.renamed(profile.name)
     }
     suspend fun delete(id: String): List<AppearanceProfile> = mutate { it.filterNot { profile -> profile.id == id } }
+    internal suspend fun importProfiles(profiles: List<AppearanceProfile>) = mutate { merged(it, profiles) }
+
     private suspend fun mutate(update: (List<AppearanceProfile>) -> List<AppearanceProfile>): List<AppearanceProfile> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val result = update(read())
-            val json = JSONObject().put("version", 1).put("profiles", JSONArray().apply { result.forEach {
-                put(JSONObject().put("id", it.id).put("profile", JSONObject(AppearanceProfileCodec.encode(it))))
-            } }).toString().toByteArray(Charsets.UTF_8)
-            require(json.size <= MAX_STORE_BYTES) { "Saved appearance profiles are too large." }
+            val json = catalog(encodeProfiles(result))
             file.parentFile?.mkdirs()
             val atomic = AtomicFile(file)
             val output = atomic.startWrite()
@@ -278,6 +327,7 @@ class AppearanceProfileStore(private val file: File) {
             result
         }
     }
+
     private fun read(): List<AppearanceProfile> {
         val atomic = AtomicFile(file)
         if (!atomic.baseFile.exists() && !File(file.path + ".bak").exists()) return emptyList()
@@ -286,14 +336,7 @@ class AppearanceProfileStore(private val file: File) {
             require(bytes.size <= MAX_STORE_BYTES) { "Saved appearance profiles are too large." }
             val json = JSONObject(bytes.toString(Charsets.UTF_8))
             require(json.optInt("version") == 1) { "Saved profile version is not supported." }
-            val profiles = json.getJSONArray("profiles")
-            require(profiles.length() <= MAX_PROFILES)
-            (0 until profiles.length()).map { index ->
-                val row = profiles.getJSONObject(index)
-                val id = row.getString("id")
-                require(runCatching { UUID.fromString(id) }.isSuccess) { "Invalid saved profile ID." }
-                AppearanceProfileCodec.decode(row.getJSONObject("profile").toString()).copy(id = id)
-            }.also { result -> require(result.distinctBy { it.id }.size == result.size) { "Duplicate saved profile IDs." } }
+            decodeProfiles(json.getJSONArray("profiles"))
         }
     }
 }

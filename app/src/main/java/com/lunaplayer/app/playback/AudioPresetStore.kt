@@ -22,9 +22,10 @@ internal class AudioPresetStore(context: Context) {
         preferences.edit().remove("preset:$name").apply()
     }
     fun bind(deviceKey: String, settings: AdvancedAudioSettings, options: PlaybackOptions) {
-        preferences.edit().putString("route:$deviceKey", JSONObject().put("audio", settings.serialize())
-            .put("options", options.serialize()).toString()).apply()
+        preferences.edit().putString("route:$deviceKey", encodeOutput(settings, options)).apply()
     }
+    private fun encodeOutput(settings: AdvancedAudioSettings, options: PlaybackOptions): String =
+        JSONObject().put("audio", settings.serialize()).put("options", options.serialize()).toString()
     fun unbind(deviceKey: String) { preferences.edit().remove("route:$deviceKey").apply() }
     fun profile(deviceKey: String): Pair<AdvancedAudioSettings, PlaybackOptions>? = runCatching {
         val json = preferences.getString("route:$deviceKey", null) ?: return null
@@ -42,15 +43,42 @@ internal class AudioPresetStore(context: Context) {
         writeBookmarks(records)
     }
     fun deleteBookmark(id: String) = writeBookmarks(allBookmarks().filterNot { it.id == id })
-    private fun allBookmarks(): List<PlaybackBookmark> = runCatching {
+    internal fun allBookmarks(): List<PlaybackBookmark> = runCatching {
         val array = JSONArray(preferences.getString("bookmarks", "[]"))
         List(array.length().coerceAtMost(2_000)) { i -> array.getJSONObject(i).let {
             PlaybackBookmark(it.getString("id"), it.getString("track"), it.optString("title"), it.getLong("position").coerceAtLeast(0))
         } }
     }.getOrDefault(emptyList())
     private fun writeBookmarks(values: List<PlaybackBookmark>) {
-        val array = JSONArray()
-        values.forEach { array.put(JSONObject().put("id", it.id).put("track", it.trackId).put("title", it.title).put("position", it.positionMs)) }
-        preferences.edit().putString("bookmarks", array.toString()).apply()
+        preferences.edit().putString("bookmarks", encodeBookmarks(values)).apply()
+    }
+    private fun encodeBookmarks(values: Collection<PlaybackBookmark>): String = JSONArray().apply {
+        values.forEach { put(it.json()) }
+    }.toString()
+
+    internal fun outputKeys() = preferences.all.keys.filter { it.startsWith("route:") }
+        .map { it.removePrefix("route:") }.sorted()
+
+    /** Match bookmark identity even after the same file is imported twice. */
+    internal fun merge(bookmarks: List<PlaybackBookmark>?, presets: Map<String, AdvancedAudioSettings>?,
+        outputs: Map<String, Pair<AdvancedAudioSettings, PlaybackOptions>>?) {
+        if (bookmarks == null && presets == null && outputs == null) return
+        val changes = preferences.edit()
+        if (bookmarks != null) {
+            val combined = (allBookmarks() + bookmarks).associateBy { it.id }
+            require(combined.size <= 2_000) { "Import would exceed 2,000 bookmarks." }
+            changes.putString("bookmarks", encodeBookmarks(combined.values))
+        }
+        if (presets != null) {
+            require((names().toSet() + presets.keys).size <= 128) { "Import would exceed 128 audio presets." }
+            presets.forEach { (name, audio) -> changes.putString("preset:$name", audio.serialize()) }
+        }
+        outputs?.forEach { (name, profile) ->
+            changes.putString("route:$name", encodeOutput(profile.first, profile.second))
+        }
+        check(changes.commit()) { "Unable to save imported sound settings." }
     }
 }
+
+internal fun PlaybackBookmark.json() = JSONObject().put("id", id).put("track", trackId)
+    .put("title", title).put("position", positionMs)

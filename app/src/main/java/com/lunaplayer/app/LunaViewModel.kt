@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +59,46 @@ class LunaViewModel(app: Application) : AndroidViewModel(app) {
     private var playlistUndo: Pair<Long, PlaylistUndo>? = null
     private var deletedSincePlaylistEdit = emptySet<String>()
     val library = mutable.asStateFlow()
+    internal val transfers = SettingsTransfers(
+        app, viewModelScope,
+        snapshot = { libraryWork.withLock { captureSettings() } },
+        apply = ::applySettingsBackup,
+    )
+
+    // Call under libraryWork so a scan or playlist edit cannot split a snapshot.
+    private suspend fun captureSettings(): BackupSnapshot {
+        val app = getApplication<Application>()
+        val library = mutable.value
+        val playback = player.state.value
+        require(library.ready && playback.connected) { "Wait for the library and player to finish loading." }
+        return withContext(Dispatchers.IO) {
+            val log = DebugLog.get(app)
+            log.ready.first { it }
+            val settings = PlayerSettings(library.settings, playback.audio, playback.options,
+                playback.skipSilence, log.recording.value)
+            BackupSnapshot.capture(app, store, player, settings, fullTracks)
+        }
+    }
+
+    private suspend fun applySettingsBackup(file: BackupDocument, selected: Set<String>) = libraryWork.withLock {
+        val current = captureSettings()
+        val app = getApplication<Application>()
+        val result = try {
+            withContext(Dispatchers.IO) { file.apply(app, store, player, current, selected) }
+        } finally {
+            if ("favorites" in selected || "playlists" in selected) {
+                refreshOrganization()
+                if ("playlists" in selected) dismissMessage(mutable.value.messageId)
+            }
+        }
+        val previous = current.settings
+        if (result.app != previous.app) settings(result.app)
+        if (result.audio != previous.audio) player.setAdvancedAudio(result.audio)
+        if (result.options != previous.options) player.setPlaybackOptions(result.options)
+        if (result.skipSilence != previous.skipSilence) player.setSkipSilence(result.skipSilence)
+        if (result.recordingLog != previous.recordingLog) DebugLog.get(app).setRecording(result.recordingLog)
+    }
+
     internal val deletions = TrackDeletionCoordinator(viewModelScope, TrackDeletionRepository(app), player,
         complete = ::completeSourceDeletion, message = ::message)
 

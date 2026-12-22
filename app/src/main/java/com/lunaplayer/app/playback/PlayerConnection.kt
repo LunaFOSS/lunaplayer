@@ -333,13 +333,13 @@ class PlayerConnection internal constructor(context: Context, private val sessio
     suspend fun prepareForTagEdit(track: Track): String {
         val token = UUID.randomUUID().toString()
         try {
-            sourceEdit(PlaybackQueue.Edit.BeginTagEdit(token, track.uri))
+            acknowledgedEdit(PlaybackQueue.Edit.BeginTagEdit(token, track.uri))
             return token
         } catch (failure: Exception) {
             // Cancellation can arrive after the service acquired the source but before its
             // acknowledgement reached this coroutine. Only our own lease may be released.
             withContext(NonCancellable) {
-                runCatching { sourceEdit(PlaybackQueue.Edit.CompleteTagEdit(token, null)) }
+                runCatching { acknowledgedEdit(PlaybackQueue.Edit.CompleteTagEdit(token, null)) }
             }
             throw failure
         }
@@ -347,12 +347,12 @@ class PlayerConnection internal constructor(context: Context, private val sessio
 
     /** Call in finally, including canceled/failed writes. Reopens a released source paused. */
     suspend fun completeTagEdit(token: String, updated: Track?) =
-        sourceEdit(PlaybackQueue.Edit.CompleteTagEdit(token, updated))
+        acknowledgedEdit(PlaybackQueue.Edit.CompleteTagEdit(token, updated))
 
     /** Deletion releases every decoder, including URI aliases and look-ahead sources. */
     suspend fun prepareForDeletion(track: Track, token: String = UUID.randomUUID().toString()): String {
         try {
-            sourceEdit(PlaybackQueue.Edit.BeginDeletion(token, track.uri))
+            acknowledgedEdit(PlaybackQueue.Edit.BeginDeletion(token, track.uri))
             return token
         } catch (failure: Exception) {
             withContext(NonCancellable) { runCatching { completeDeletion(token, emptySet()) } }
@@ -361,9 +361,23 @@ class PlayerConnection internal constructor(context: Context, private val sessio
     }
 
     suspend fun completeDeletion(token: String, deletedUris: Set<String>) =
-        sourceEdit(PlaybackQueue.Edit.CompleteDeletion(token, deletedUris))
+        acknowledgedEdit(PlaybackQueue.Edit.CompleteDeletion(token, deletedUris))
 
-    private suspend fun sourceEdit(edit: PlaybackQueue.Edit) = withContext(Dispatchers.Main.immediate) {
+    internal suspend fun capturePlayback(): Pair<QueueBackup<Track>, TransportBackup> {
+        val capture = PlaybackQueue.Edit.CapturePlayback()
+        acknowledgedEdit(capture)
+        return capture.result.await()
+    }
+
+    internal suspend fun restorePlayback(queue: QueueBackup<Track>?, transport: TransportBackup?) =
+        acknowledgedEdit(PlaybackQueue.Edit.RestorePlayback(queue, transport))
+
+    private suspend fun acknowledgedEdit(edit: PlaybackQueue.Edit) = withContext(Dispatchers.Main.immediate) {
+        val backup = edit is PlaybackQueue.Edit.CapturePlayback || edit is PlaybackQueue.Edit.RestorePlayback
+        if (backup && controlsScheduled) {
+            handler.removeCallbacks(flushControls)
+            flushControls.run()
+        }
         withTimeout(10_000) {
             // A short-lived controller allows cleanup to finish even if the activity's normal
             // controller is released while a document-provider write is being canceled.
@@ -371,15 +385,17 @@ class PlayerConnection internal constructor(context: Context, private val sessio
             val token = PlaybackQueue.offer(edit)
             try {
                 val connected = await(future)
-                if (edit is PlaybackQueue.Edit.BeginDeletion || edit is PlaybackQueue.Edit.CompleteDeletion) {
-                    // Session connection precedes the asynchronous saved-queue read. Keep
-                    // deletion atomic with that restore so a delayed snapshot cannot resurrect
-                    // a deleted source or discard unrelated surviving queue entries.
+                if (backup || edit is PlaybackQueue.Edit.BeginDeletion || edit is PlaybackQueue.Edit.CompleteDeletion) {
+                    // Session connection precedes the saved-queue read. Never capture or
+                    // change an incomplete queue while that snapshot is in flight.
                     while (!connected.sessionExtras.getBoolean("restoreComplete", false)) kotlinx.coroutines.delay(10)
                 }
                 val result = await(connected.sendCustomCommand(SessionCommand(PlaybackCommands.QUEUE, Bundle.EMPTY),
                     Bundle().apply { putString(PlaybackCommands.QUEUE_TOKEN, token) }))
-                check(result.resultCode == SessionResult.RESULT_SUCCESS) { "Could not safely release or refresh the audio source." }
+                check(result.resultCode == SessionResult.RESULT_SUCCESS) {
+                    if (backup) "Could not transfer playback while the queue is busy."
+                    else "Could not safely release or refresh the audio source."
+                }
             } finally {
                 PlaybackQueue.discard(token)
                 MediaController.releaseFuture(future)

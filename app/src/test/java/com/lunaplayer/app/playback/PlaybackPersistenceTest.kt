@@ -1,6 +1,8 @@
 package com.lunaplayer.app.playback
 
 import android.content.Context
+import android.util.JsonReader
+import android.util.JsonWriter
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -20,8 +22,15 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.test.core.app.ApplicationProvider
+import com.lunaplayer.app.data.AppSettings
+import com.lunaplayer.app.data.BackupDocument
+import com.lunaplayer.app.data.BackupLinks
+import com.lunaplayer.app.data.BackupSnapshot
+import com.lunaplayer.app.data.LibraryStore
+import com.lunaplayer.app.data.PlayerSettings
 import com.lunaplayer.app.data.Track
 import com.lunaplayer.app.data.localAudioDataSources
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -39,8 +48,10 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.time.Duration
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.StringWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -343,6 +354,160 @@ class PlaybackPersistenceTest {
         }
         assertTrue(context.getFileStreamPath("playback-queue.json").exists())
         assertFalse(context.getSharedPreferences("luna_playback", Context.MODE_PRIVATE).contains("queue"))
+    }
+
+    @Test fun fullBackupReviewsAndAppliesSelectedSectionsOnARescannedLibrary() {
+        val library = LibraryStore(context)
+        library.favorites = setOf(sample.id)
+        val playlist = library.createPlaylist("Travel")
+        library.addToPlaylist(playlist.id, listOf(sample.id))
+        val presets = AudioPresetStore(context)
+        val audio = AdvancedAudioSettings(preampDb = -3f)
+        presets.save("Travel", audio)
+        val original = PlayerSettings(AppSettings(theme = "dark", keepScreenOn = true), audio, PlaybackOptions(), false)
+        val rescanned = sample.copy(id = "media:101", uri = "content://media/audio/101")
+        Fixture().use { fixture ->
+            val connection = PlayerConnection(context, fixture.session.token)
+            try {
+                onBackupWorker {
+                    val source = BackupSnapshot.capture(context, library, connection, original, listOf(sample))
+                    val all = source.rows.map { it.id }.toSet()
+                    val file = ByteArrayOutputStream().apply { source.write(this, all, "1.0") }
+                    val document = BackupDocument.read(file.toByteArray().inputStream())
+                    library.favorites = setOf("other")
+                    library.playlists = emptyList()
+                    presets.delete("Travel")
+                    val local = original.copy(app = AppSettings(theme = "light"))
+                    suspend fun snapshot(settings: PlayerSettings) =
+                        BackupSnapshot.capture(context, library, connection, settings, listOf(rescanned))
+                    val current = snapshot(local)
+                    val review = document.review(current)
+                    assertEquals(all, review.rows.map { it.id }.toSet())
+                    // This fixture supplies one track. Older history entries outside it stay
+                    // unmatched, but a new MediaStore ID must not lose another song.
+                    assertEquals(document.review(source).missing, review.missing)
+                    assertEquals(0, review.skippedPlaylists)
+                    val selected = setOf("favorites", "playlists", "presets", "app.keepScreenOn")
+                    assertTrue(review.rows.filter { it.changed }.map { it.id }.containsAll(selected))
+                    val applied = document.apply(context, library, connection, current, selected)
+                    assertTrue(applied.app.keepScreenOn)
+                    assertEquals("light", applied.app.theme)
+                    assertEquals(setOf("other", rescanned.id), library.favorites)
+                    assertEquals(playlist.copy(trackIds = listOf(rescanned.id)), library.playlists.single())
+                    assertEquals(audio, presets.load("Travel"))
+                    val refreshed = document.review(snapshot(applied))
+                    assertTrue(refreshed.rows.none { it.id in selected && it.changed })
+                    assertTrue(refreshed.rows.single { it.id == "app.theme" }.changed)
+                }
+                eventually { "Travel" in connection.state.value.presets }
+            } finally { connection.release() }
+        }
+    }
+
+    @Test fun backupRestoresMatchedQueueOccurrencesAndMergedPresetsWithoutStartingPlayback() {
+        val prefs = context.getSharedPreferences("luna_playback", 0)
+        prefs.edit().putLong("positionMs", 8_000).putInt("index", 1)
+            .putBoolean("shuffle", true).putInt("repeat", Player.REPEAT_MODE_ALL)
+            .putFloat("speed", 1.25f).putFloat("pitch", .9f).putFloat("volume", .75f).commit()
+        val unavailable = sample.copy(id = "missing")
+        val other = sample.copy(id = "other")
+        PlaybackStorage.write(context, prefs, listOf(sample, unavailable, sample, other),
+            order = intArrayOf(3, 2, 1, 0), explicitNext = intArrayOf(0))
+        PlaybackStorage.awaitIdle()
+        val audio = AdvancedAudioSettings(preampDb = -3.5f)
+        val output = PlaybackOptions(bufferMs = 400)
+        val store = AudioPresetStore(context)
+        store.save("Speaker", audio)
+        store.bind("22:USB", audio, output)
+        store.addBookmark(sample.id, "Verse", 12_000)
+        val now = sample.copy(id = "new:42", uri = "content://example/new-track")
+        val links = BackupLinks(ids = mapOf(sample.id to now.id), tracks = listOf(now, other).associateBy { it.id })
+        Fixture().use { fixture ->
+            val connection = PlayerConnection(context, fixture.session.token)
+            try {
+                eventually { connection.state.value.connected && connection.state.value.queue.size == 4 }
+                val backup = onBackupWorker { PlaybackBackup.capture(context, connection) }
+                val parts = backup.summaries.map { it.id }.toSet()
+                val text = StringWriter().apply { JsonWriter(this).use { backup.write(it, parts) } }.toString()
+                assertFalse(text.contains(sample.uri))
+                val imported = JsonReader(text.reader()).use(PlaybackBackup::read)
+                for (id in parts) assertTrue(id, imported.matches(backup, id))
+                store.delete("Speaker")
+                store.save("Other preset", AdvancedAudioSettings())
+                store.unbind("22:USB")
+                store.deleteBookmark(store.bookmarks(sample.id).single().id)
+                store.addBookmark(other.id, "Other track", 750)
+                fixture.onPlayer {
+                    it.clearMediaItems()
+                    it.repeatMode = Player.REPEAT_MODE_OFF
+                    it.shuffleModeEnabled = false
+                    it.volume = 1f
+                    it.playbackParameters = PlaybackParameters.DEFAULT
+                }
+                repeat(2) {
+                    onBackupWorker { imported.restore(context, connection, parts, links) }
+                }
+                eventually {
+                    connection.state.value.let {
+                        it.queue == listOf(other, now, now) && it.index == 1 && it.bookmarks.singleOrNull()?.positionMs == 12_000L &&
+                            it.presets.containsAll(listOf("Other preset", "Speaker"))
+                    }
+                }
+                fixture.onPlayer {
+                    assertEquals(now.uri, it.currentMediaItem?.localConfiguration?.uri.toString())
+                    assertEquals(8_000L, it.currentPosition)
+                    assertFalse(it.playWhenReady)
+                    assertTrue(it.shuffleModeEnabled)
+                    assertEquals(Player.REPEAT_MODE_ALL, it.repeatMode)
+                    assertEquals(PlaybackParameters(1.25f, .9f), it.playbackParameters)
+                    assertEquals(.75f, it.volume, 0f)
+                }
+                assertEquals(audio, store.load("Speaker"))
+                assertEquals(audio to output, store.profile("22:USB"))
+                assertEquals("Other track", store.bookmarks(other.id).single().title)
+                val restored = onBackupWorker { connection.capturePlayback().first }
+                assertArrayEquals(intArrayOf(0), restored.explicitNext)
+                assertArrayEquals(intArrayOf(2, 1, 0), restored.order)
+                val merged = onBackupWorker { PlaybackBackup.capture(context, connection) }
+                for (id in parts) assertTrue(id, imported.matches(merged, id, links))
+            } finally { connection.release() }
+        }
+        Fixture().use { fixture ->
+            eventually { fixture.onPlayer { it.currentMediaItem?.mediaId == now.id } }
+            fixture.onPlayer {
+                assertEquals(8_000L, it.currentPosition)
+                assertFalse(it.playWhenReady)
+            }
+        }
+    }
+
+    @Test fun backupWithNoDurableSourcesKeepsTheQueueAndDoesNotReactivateAnExpiredTimer() {
+        val prefs = context.getSharedPreferences("luna_playback", 0)
+        prefs.edit().putLong("positionMs", 5_000).commit()
+        PlaybackStorage.write(context, prefs, listOf(sample))
+        PlaybackStorage.awaitIdle()
+        val json = """{"queue":{"tracks":[],"next":[],"index":0,"positionMs":0,"shuffle":true,"repeat":2},
+            "transport":{"volume":1,"speed":1,"pitch":1,"sleepEndTimeMs":1,"sleepFinishingTrack":false}}"""
+        val incoming = JsonReader(json.reader()).use(PlaybackBackup::read)
+        Fixture().use { fixture ->
+            val connection = PlayerConnection(context, fixture.session.token)
+            try {
+                eventually { connection.state.value.queue == listOf(sample) }
+                val current = onBackupWorker {
+                    incoming.restore(context, connection, setOf("queue", "transport"), BackupLinks())
+                    PlaybackBackup.capture(context, connection)
+                }
+                assertEquals(listOf(sample.id), current.queueIds)
+                assertTrue(incoming.matches(current, "queue"))
+                assertTrue(incoming.matches(current, "transport"))
+                fixture.onPlayer {
+                    assertEquals(5_000L, it.currentPosition)
+                    assertTrue(it.shuffleModeEnabled)
+                    assertEquals(Player.REPEAT_MODE_ALL, it.repeatMode)
+                }
+                assertEquals(0L, prefs.getLong("sleepEndTimeMs", 0))
+            } finally { connection.release() }
+        }
     }
 
     @Test fun restoredLocalQueueAndIndexAreRewrittenTogetherBeforeServiceShutdown() {
@@ -1257,6 +1422,10 @@ class PlaybackPersistenceTest {
     private fun controllerInfo(): MediaSession.ControllerInfo =
         MediaSession.ControllerInfo.createTestOnlyControllerInfo(context.packageName, Process.myPid(), Process.myUid(),
             0, 0, true, Bundle.EMPTY, true)
+
+    // Keep the test looper pumping MediaController callbacks while backup IO suspends.
+    private fun <T> onBackupWorker(block: suspend () -> T): T =
+        await(CompletableFuture.supplyAsync { runBlocking { block() } })
 
     private fun <T> await(future: Future<T>): T {
         eventually { future.isDone }

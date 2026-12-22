@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+// An individual preset contains only the bounded sound fields and fits in saved state.
+private val incomingFileSaver = Saver<PlayerSettingsFile?, String>(
+    save = { file -> file?.let { JSONObject(it.values).toString() } },
+    restore = { text ->
+        val values = JSONObject(text)
+        PlayerSettingsFile("", values.keys().asSequence().associateWith { values.get(it) })
+    },
+)
 
 @Composable
 internal fun SoundPresets(state: PlaybackState, actions: SoundActions, onDismiss: () -> Unit) {

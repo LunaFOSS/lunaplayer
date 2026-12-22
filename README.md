@@ -32,7 +32,13 @@ The library references your files. If a document provider cannot grant ongoing r
 
 **Before uninstalling or switching signing keys**, keep your originals and save any app-private copies elsewhere using Share. Android cannot install an update signed with an unrelated key. Uninstalling clears app data, and Luna Player excludes it from Android backup and device transfer.
 
-Use **Settings → Export and import** to transfer selected settings and review changes before applying them. Transfer appearance profiles and audio presets separately on the same page. Settings exports exclude music, playlists, favorites, listening history, folder rules and widgets.
+## Back up and restore
+
+Go to **Settings → Export and import → Export settings**. You can save everything in one JSON file or expand a group to choose individual settings. The file can include favorites, playlists, play counts and listening history, bookmarks, scan filters, playback rules, resume positions, the queue, sound and output presets, appearance profiles and widget layouts. **Local logging → Record local log** saves the switch only.
+
+Keep the file private. It can contain song names, paths and listening activity. Save your music separately. Audio, log files and Android permissions stay on the device.
+
+On a new device, scan or add your music first. Choose **Import settings**, review the changes and apply your selection. Favorites merge, matching playlists update in place and listening totals keep the higher values. Luna Player skips unmatched tracks and leaves playlists with missing songs unchanged. You can import again after adding the missing music. Importing a queue with available tracks replaces the current queue and leaves playback paused. Widget layouts apply in order by type. Add more widgets to use any remaining layouts.
 
 ## Build and verify
 

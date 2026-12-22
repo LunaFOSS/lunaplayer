@@ -4,6 +4,7 @@ import com.lunaplayer.app.playback.AdvancedAudioSettings
 import com.lunaplayer.app.playback.AudioPresetCodec
 import com.lunaplayer.app.playback.ParametricBand
 import com.lunaplayer.app.playback.PlaybackOptions
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,28 +23,31 @@ class SettingsTransferTest {
         AdvancedAudioSettings(preampDb = -2.5f, graphicBandCount = 5, graphicGainsDb = listOf(0f, .5f, -2f, 4f, 1f),
             parametricBands = listOf(ParametricBand("example", q = .872f))),
         PlaybackOptions(stopAfterCurrent = true, previousRestartMs = 5500, resumeBluetooth = true),
-        true,
+        skipSilence = true, recordingLog = true,
     )
     private val target = PlayerSettings(AppSettings(), AdvancedAudioSettings(), PlaybackOptions(), false)
 
-    @Test fun allPortableSettingsRoundTripWithoutPathsOrSessionState() {
+    private fun preferenceFile(selected: Set<String>): String {
+        val values = SettingsTransfer.rows(original).filter { it.id in selected }.associate { it.id to it.current }
+        return JSONObject().put("format", SettingsTransfer.FORMAT).put("version", 1)
+            .put("app", "test").put("values", JSONObject(values)).toString()
+    }
+
+    @Test fun allSettingsIncludeScanningLoggingAndPlaybackPolicy() {
         val ids = SettingsTransfer.rows(original).map { it.id }.toSet()
-        val text = SettingsTransfer.export(original, ids, "test")
-        assertFalse(text.contains("private/music"))
-        assertFalse(text.contains("stopAfterCurrent"))
-        val file = SettingsTransfer.read(text.byteInputStream())
+        val text = preferenceFile(ids)
+        val file = BackupDocument.read(text.byteInputStream()).settings
         val rows = SettingsTransfer.rows(target, file)
         val changed = rows.filter { it.changed }.map { it.id }.toSet()
         assertTrue("app.theme" in changed)
         assertFalse("app.keepScreenOn" in changed)
         val result = SettingsTransfer.apply(target, file, changed)
-        assertEquals(original.copy(app = original.app.copy(scanRules = ScanRules()),
-            options = original.options.copy(stopAfterCurrent = false)), result)
+        assertEquals(original, result)
     }
 
     @Test fun filteringAtBothEndsPreservesAllUnselectedSettings() {
-        val text = SettingsTransfer.export(original, setOf("appearance.uiScale", "app.theme", "audio.preampDb"), "test")
-        val file = SettingsTransfer.read(text.byteInputStream())
+        val text = preferenceFile(setOf("appearance.uiScale", "app.theme", "audio.preampDb"))
+        val file = BackupDocument.read(text.byteInputStream()).settings
         val chosen = setOf("appearance.uiScale", "audio.preampDb")
         val result = SettingsTransfer.apply(target, file, chosen)
         assertEquals(target.app.copy(appearance = AppearancePreferences(uiScale = 1.15f)), result.app)
@@ -54,8 +58,7 @@ class SettingsTransferTest {
     @Test fun audioPresetsCanBeReviewedWithoutReplacingUnrelatedSettings() {
         val json = SettingsTransfer.audioPreset(AudioPresetCodec.exportJson(original.audio))
         assertTrue(SettingsTransfer.rows(target, json).all { it.group == "Sound" })
-        val restored = SettingsTransfer.read(SettingsTransfer.encode(json).byteInputStream())
-        assertEquals(target.copy(audio = original.audio), SettingsTransfer.apply(target, restored, restored.values.keys))
+        assertEquals(target.copy(audio = original.audio), SettingsTransfer.apply(target, json, json.values.keys))
         val custom = target.copy(audio = target.audio.copy(balance = .5f, limiterCeilingDb = -1f))
         val apo = SettingsTransfer.audioPreset("Preamp: -2.5 dB")
         assertFalse("audio.balance" in apo.values)
@@ -70,16 +73,17 @@ class SettingsTransferTest {
         invalid("appearance.uiScale", 100)
         invalid("app.keepScreenOn", "false")
         invalid("app.scanRules", "folder")
-        invalid("playback.stopAfterCurrent", true)
+        invalid("playback.stopAfterCurrent", "true")
+        invalid("scan.blockedPatterns", org.json.JSONArray().put("[invalid"))
         invalid("view.Tracks", "cards")
     }
 
     @Test fun invalidAndForeignDocumentsAreRejectedBeforeReview() {
-        val text = SettingsTransfer.export(original, setOf("app.theme"), "test")
+        val text = preferenceFile(setOf("app.theme"))
         for (file in listOf(text.replace("lunaplayer.settings", "lunachime"), text.replace("dark", "unknown"),
             text + "{}", "[".repeat(256), " ".repeat(140000))) {
             assertThrows(IllegalArgumentException::class.java) {
-                SettingsTransfer.rows(target, SettingsTransfer.read(file.byteInputStream()))
+                SettingsTransfer.rows(target, BackupDocument.read(file.byteInputStream()).settings)
             }
         }
     }

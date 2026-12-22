@@ -1,6 +1,7 @@
 package com.lunaplayer.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -14,11 +15,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lunaplayer.app.SettingsTransfers
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -26,7 +27,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import com.lunaplayer.app.data.*
 import com.lunaplayer.app.playback.PlaybackState
-import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -34,106 +34,64 @@ import kotlin.math.roundToInt
 
 internal fun playerExportName(type: String, extension: String = "json") = "LunaPlayer-$type-${LocalDate.now()}.$extension"
 
-internal val incomingFileSaver = Saver<PlayerSettingsFile?, String>(
-    save = { it?.let(SettingsTransfer::encode) },
-    restore = { SettingsTransfer.read(it.byteInputStream()) },
-)
-
 @Composable
-internal fun SettingsTransferScreen(settings: AppSettings, onSettings: (AppSettings) -> Unit,
-    playback: PlaybackState, sound: SoundActions, onBack: () -> Unit, onProfiles: () -> Unit,
-    initialPresets: Boolean, active: Boolean) {
-    val context = LocalContext.current
-    val resolver = context.contentResolver
-    val scope = rememberCoroutineScope()
+internal fun SettingsTransferScreen(transfers: SettingsTransfers, playback: PlaybackState, sound: SoundActions,
+    onBack: () -> Unit, onProfiles: () -> Unit, initialPresets: Boolean, active: Boolean) {
+    val state by transfers.state.collectAsStateWithLifecycle()
+    val review = state.review
+    val activity = LocalActivity.current
     var presets by rememberSaveable { mutableStateOf(initialPresets) }
-    var exporting by rememberSaveable { mutableStateOf(false) }
-    var incoming by rememberSaveable(stateSaver = incomingFileSaver) { mutableStateOf<PlayerSettingsFile?>(null) }
-    var pendingExport by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    val current = PlayerSettings(settings, playback.audio, playback.options, playback.skipSilence)
-    val file = incoming
-    val reviewing = exporting || file != null
-    fun close() { message = null; problem = null; exporting = false; incoming = null }
-    fun operation(block: suspend () -> Unit) {
-        busy = true
-        problem = null
-        message = null
-        scope.launch {
-            try { block() }
-            catch (e: CancellationException) { throw e }
-            catch (e: IllegalArgumentException) { problem = e.message ?: "Invalid settings file." }
-            catch (_: Exception) { problem = "Could not transfer settings. Check the file and try again." }
-            finally { busy = false }
-        }
-    }
+    var pending by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val importer = rememberLauncherForActivityResult(PickImportFile) { uri ->
-        if (uri != null) operation {
-            val read = withContext(Dispatchers.IO) {
-                val document = checkNotNull(resolver.openInputStream(uri)).use(SettingsTransfer::read)
-                SettingsTransfer.rows(current, document)
-                document
-            }
-            incoming = read
-        }
+        if (uri != null) transfers.read(uri)
     }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        val text = pendingExport
-        pendingExport = ""
-        if (uri != null) operation {
-            check(text.isNotEmpty())
-            withContext(Dispatchers.IO) {
-                checkNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
-            }
-            close()
-            message = "Settings exported"
-        }
+        if (uri != null && pending.isNotEmpty()) transfers.export(uri, pending.toSet())
+        pending = emptyList()
     }
-    val back: () -> Unit = { if (reviewing) close() else onBack() }
+    DisposableEffect(transfers) {
+        onDispose { if (activity?.isChangingConfigurations != true) transfers.leave() }
+    }
+    val back: () -> Unit = { if (review != null && !state.busy) transfers.close() else onBack() }
     BackHandler(active, onBack = back)
     Column(Modifier.fillMaxSize()) {
         PageHeader(when {
-            exporting -> "Export settings"
-            file != null -> "Import settings"
-            else -> "Export and import"
-        }, onBack = back, parentTitle = if (reviewing) "Export and import" else "Settings")
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        problem?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
-        message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.primary) }
-        if (!reviewing) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
-                item {
-                    SettingsAction(Icons.Outlined.FileUpload, "Export settings", { if (!busy) { close(); exporting = true } },
-                        "Choose settings to save as JSON")
-                    SettingsAction(Icons.Outlined.FileDownload, "Import settings", { if (!busy) importer.launch(ImportFile.Settings) },
-                        "Review changes and choose what to apply")
-                    Text("Excludes music, playlists, history, scan rules, saved profiles and presets, widget instances, and track or folder overrides.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HorizontalDivider(Modifier.padding(top = 20.dp))
-                    SettingsAction(Icons.Outlined.Palette, "Appearance profiles", onProfiles, "Save, export or import a visual setup")
-                    SettingsAction(Icons.Outlined.Equalizer, "Audio presets", { presets = true }, "Sound settings in JSON or Equalizer APO format")
-                }
-            }
-        } else {
-            val rows = remember(current, file) { SettingsTransfer.rows(current, file) }
-            TransferChoices(rows, file?.versionName, enabled = !busy && playback.connected, waiting = !playback.connected) { selected ->
-                operation {
-                    if (file == null) {
-                        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-                        pendingExport = SettingsTransfer.export(current, selected, version)
-                        exporter.launch(playerExportName("settings"))
-                    } else {
-                        val result = SettingsTransfer.apply(current, file, selected)
-                        if (result.app != current.app) onSettings(result.app)
-                        if (result.audio != current.audio) sound.audio(result.audio)
-                        if (result.options != current.options) sound.options(result.options)
-                        if (result.skipSilence != current.skipSilence) sound.skipSilence(result.skipSilence)
-                        close()
-                        message = "Settings applied"
+            review == null -> "Export and import"
+            review.version == null -> "Export settings"
+            else -> "Import settings"
+        }, onBack = back, parentTitle = if (review != null) "Export and import" else "Settings")
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
+        state.message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.primary) }
+        if (review == null) {
+            val scroll = rememberLazyListState()
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 20.dp, end = StandardScrollContentEnd, top = 12.dp, bottom = 12.dp)) {
+                    item {
+                        Text("Choose what to save in one JSON file and what to bring back. Music stays on your device.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SettingsAction(Icons.Outlined.FileUpload, "Export settings", transfers::prepareExport,
+                            "Settings, favorites, playlists, history, saved layouts and more")
+                        SettingsAction(Icons.Outlined.FileDownload, "Import settings", {
+                            if (!state.busy) importer.launch(ImportFile.Settings)
+                        }, "Review changes before applying them")
+                        Text("On a new device, scan or add your music first so Luna Player can match saved tracks.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider(Modifier.padding(top = 20.dp))
+                        SettingsAction(Icons.Outlined.Palette, "Appearance profiles", onProfiles, "Save or share one visual setup")
+                        SettingsAction(Icons.Outlined.Equalizer, "Audio presets", { presets = true }, "Sound settings in JSON or Equalizer APO format")
                     }
                 }
+                FastScrollOverlay(scroll)
+            }
+        } else {
+            TransferChoices(review.rows, review.version, enabled = !state.busy && playback.connected,
+                waiting = !playback.connected, review = review) { selected ->
+                if (review.version == null) {
+                    pending = selected.toList()
+                    exporter.launch(playerExportName("settings"))
+                } else transfers.restore(selected)
             }
         }
     }
@@ -141,8 +99,37 @@ internal fun SettingsTransferScreen(settings: AppSettings, onSettings: (AppSetti
 }
 
 @Composable
+private fun TransferNotes(review: BackupReview, selected: List<String>) {
+    val importing = review.version != null
+    val notes = buildList {
+        if (!importing) {
+            add("Settings are saved as readable JSON. Your selection may include song names, file paths and listening activity.")
+        } else {
+            if (selected.any { it in listOf("favorites", "playlists", "history", "bookmarks", "rules", "positions", "profiles", "presets", "outputs") }) {
+                add("Saved items merge with this device. Matching entries update in place. Listening totals keep the higher values.")
+            }
+            if (review.missing > 0) {
+                add("Unmatched songs will be skipped (${review.missing}). Scan or add missing music and reopen this file to match them.")
+            }
+            if (review.skippedPlaylists > 0) add("Playlists with missing songs will stay unchanged (${review.skippedPlaylists}).")
+            if ("queue" in selected) {
+                if (review.missingQueue > 0) add("${review.missingQueue} unavailable queue entries will be skipped.")
+                if (review.replacesQueue) add("The imported queue will replace your current queue and start paused.")
+                else add("Your current tracks will stay in the queue.")
+            }
+            if ("widgets" in selected) add("Layouts apply to widgets of the same type in order. Extra layouts wait for new widgets.")
+            if ("logs.recording" in selected && review.rows.any { it.id == "logs.recording" && it.incoming == true }) {
+                add("Local logging will be enabled on this device.")
+            }
+        }
+    }
+    for (text in notes) Text(text, style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+}
+
+@Composable
 internal fun TransferChoices(rows: List<TransferRow>, sourceVersion: String?, enabled: Boolean,
-    waiting: Boolean, onConfirm: (Set<String>) -> Unit) {
+    waiting: Boolean, review: BackupReview? = null, onConfirm: (Set<String>) -> Unit) {
     val importing = sourceVersion != null
     val ids = rows.map { it.id }
     var selected by rememberSaveable(ids, importing) {
@@ -166,10 +153,11 @@ internal fun TransferChoices(rows: List<TransferRow>, sourceVersion: String?, en
                     if (importing) {
                         val count = rows.count { it.changed }
                         Text("$count ${if (count == 1) "change" else "changes"} · ${rows.size - count} unchanged")
-                        if (rows.any { it.id.startsWith("audio.") || it.id.startsWith("playback.") }) {
+                        if (selected.any { it.startsWith("audio.") || it.startsWith("playback.") || it == "transport" }) {
                             Text("Sound and output changes can affect current playback.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                    if (review != null) TransferNotes(review, selected)
                     FlowRow(verticalArrangement = Arrangement.Center) {
                         TextButton({ choose(visible, true) }) { Text("All") }
                         TextButton({ choose(visible, false) }) { Text("None") }
@@ -210,7 +198,13 @@ internal fun TransferChoices(rows: List<TransferRow>, sourceVersion: String?, en
                             Column {
                                 Text(row.title)
                                 val value = describe(row.id, row.current)
-                                Text(if (row.changed) "$value → ${describe(row.id, checkNotNull(row.incoming))}" else value,
+                                val detail = when {
+                                    !row.changed -> value
+                                    row.incoming is BackupSummary && value == row.incoming.detail -> "$value · Contents differ"
+                                    row.incoming is BackupSummary -> "Here · $value\nFile · ${row.incoming.detail}"
+                                    else -> "$value → ${describe(row.id, checkNotNull(row.incoming))}"
+                                }
+                                Text(detail,
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -228,9 +222,13 @@ internal fun TransferChoices(rows: List<TransferRow>, sourceVersion: String?, en
 }
 
 private fun describe(key: String, value: Any): String = when {
+    value is BackupSummary -> value.detail
     value == JSONObject.NULL -> "Follow portrait"
     value is Boolean -> if (value) "On" else "Off"
     value is Number && key in setOf("appearance.uiScale", "appearance.textScale") -> "${(value.toFloat() * 100).roundToInt()}%"
+    value is JSONArray && key.startsWith("scan.") -> (0 until minOf(3, value.length())).joinToString(", ") {
+        value.getString(it)
+    }.ifEmpty { "None" } + if (value.length() > 3) " and ${value.length() - 3} more" else ""
     value is JSONArray -> (0 until value.length()).joinToString(", ") { describe("", value.get(it)) }.ifEmpty { "None" }
     value is JSONObject -> value.keys().asSequence().filter { it != "id" }
         .joinToString(" · ") { "${settingName(it)} ${describe(it, value.get(it))}" }

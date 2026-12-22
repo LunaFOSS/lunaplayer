@@ -23,7 +23,7 @@ Luna Player plays local music on Android 8.0 (API 26) and later. Start with the 
 - Only an explicit scan or picker selection adds music. An external open may reuse an existing track. For a temporary grant keep playback read-only, keep it out of durable records and never promote it to a permanent import.
 - `LunaApp` hosts dialogs and the page history in `AppNavigation`. Back dismisses transient UI first, then restores the exact previous visit and scroll state. Keep searches scoped to a visit. `LiveScreens` isolates high-frequency playback updates from the library and window backdrop.
 - Keep playback controls reachable without scrolling the main player. Check short phones, split screen, landscape, large text, gesture cancellation, system bars and TalkBack labels. Use the shared page scaffold and keep the library’s letter scrollbar separate.
-- `data/SettingsTransfer` maps stable field IDs to reviewable values. Validate the entire input before applying a selected subset. Leave file permissions, media, listening history and diagnostic state outside exports. Profiles and presets have independent formats.
+- Every user setting and saved collection must support selective export and import. Give it a stable ID in `data/SettingsTransfer` or a section in `data/SettingsBackup`. Extend `SettingsRegistryCoverageTest` and test round trips for new stores. Validate the entire file before applying a selection. Include the local logging switch. Keep audio files, log contents, caches, temporary sources and Android grants on the device.
 
 ## Playback and file safety
 

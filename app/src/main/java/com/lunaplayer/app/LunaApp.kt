@@ -251,7 +251,7 @@ internal fun LunaApp(vm: LunaViewModel, playerLaunchRequest: Int = 0) {
                                             onAppearance = openAppearance, onNavigateSetting = { navigate(it) }, active = active)
                                         "Appearance" -> LiveAppearanceScreen(vm, library.settings, goBack, destination,
                                             onPreviousBehavior = { navigate("Sound/Playback") }, active = active)
-                                        "Transfer" -> LiveTransferScreen(vm, library.settings, goBack, { navigate("Appearance/Profiles") },
+                                        "Transfer" -> LiveTransferScreen(vm, goBack, { navigate("Appearance/Profiles") },
                                             initialPresets = destination == "Transfer/Presets", active = active)
                                         "Diagnostics" -> DebugLogScreen(onBack = goBack, settings = library.settings, active = active)
                                     }

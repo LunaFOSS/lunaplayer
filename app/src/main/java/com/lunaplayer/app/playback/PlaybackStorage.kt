@@ -108,7 +108,7 @@ internal object PlaybackStorage {
         return omittedSources
     }
 
-    private fun restoreQueue(
+    internal fun restoreQueue(
         tracks: List<Track>, order: IntArray?, explicitNext: IntArray, omittedSources: List<Int>?, savedIndex: Int?,
     ): SavedQueue {
         val sourceCount = tracks.size + (omittedSources?.size ?: 0)

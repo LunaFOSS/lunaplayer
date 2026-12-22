@@ -3,6 +3,7 @@ package com.lunaplayer.app.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import com.lunaplayer.app.debug.DebugLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +19,10 @@ enum class PlaybackRuleFeature { Podcast, ExcludeShuffle }
 data class PlaybackRule(val scope: PlaybackRuleScope, val key: String, val label: String,
     val podcast: Boolean? = null, val excludeShuffle: Boolean? = null) {
     fun value(feature: PlaybackRuleFeature) = if (feature == PlaybackRuleFeature.Podcast) podcast else excludeShuffle
+
+    // Importing one override must not clear an independent choice for the other feature.
+    internal fun mergedOver(local: PlaybackRule?): PlaybackRule = if (local == null) this else
+        copy(podcast = podcast ?: local.podcast, excludeShuffle = excludeShuffle ?: local.excludeShuffle)
 }
 data class ResumePosition(val uri: String, val title: String, val folder: String, val positionMs: Long, val durationMs: Long)
 data class PlaybackRulesState(
@@ -70,7 +75,8 @@ class PlaybackRulesStore private constructor(context: Context) {
     private val listeners = CopyOnWriteArrayList<(Change) -> Unit>()
     sealed interface Change {
         data object Rules : Change
-        data class Reset(val uris: Set<String>?, val revision: Long, val folder: String? = null) : Change
+        data class Reset(val uris: Set<String>?, val revision: Long, val folder: String? = null,
+            val restored: Boolean = false) : Change
     }
     init { executor.execute {
         runCatching {
@@ -115,7 +121,7 @@ class PlaybackRulesStore private constructor(context: Context) {
         if (next.podcast == null && next.excludeShuffle == null) {
             database.writableDatabase.delete("rules", "scope=? AND target=?", arrayOf(scope.name, target)); rules.remove(id)
         } else {
-            database.writableDatabase.execSQL("INSERT OR REPLACE INTO rules VALUES(?, ?, ?, ?, ?)", arrayOf<Any?>(scope.name, target, label, next.podcast?.let { if (it) 1 else 0 }, next.excludeShuffle?.let { if (it) 1 else 0 }))
+            database.writableDatabase.writeRule(next)
             rules[id] = next
         }
         mutable.value = mutable.value.copy(rules = rules, rulesRevision = mutable.value.rulesRevision + 1)
@@ -142,10 +148,50 @@ class PlaybackRulesStore private constructor(context: Context) {
             }
         } else if (previous?.positionMs != position || previous.title != track.title) {
             val next = ResumePosition(track.uri, track.title, normalizePlaybackFolder(track.folder), position, track.durationMs)
-            database.writableDatabase.execSQL("INSERT OR REPLACE INTO positions VALUES(?, ?, ?, ?, ?)", arrayOf<Any?>(track.uri, track.title, next.folder, position, track.durationMs))
+            database.writableDatabase.writePosition(next)
             mutable.value = mutable.value.copy(positions = mutable.value.positions + (track.uri to next))
         }
     }
+
+    private fun SQLiteDatabase.writeRule(rule: PlaybackRule) {
+        execSQL("INSERT OR REPLACE INTO rules VALUES(?, ?, ?, ?, ?)", arrayOf<Any?>(
+            rule.scope.name, rule.key, rule.label, rule.podcast?.let { if (it) 1 else 0 },
+            rule.excludeShuffle?.let { if (it) 1 else 0 }))
+    }
+
+    private fun SQLiteDatabase.writePosition(item: ResumePosition) {
+        execSQL("INSERT OR REPLACE INTO positions VALUES(?, ?, ?, ?, ?)", arrayOf<Any>(
+            item.uri, item.title, item.folder, item.positionMs, item.durationMs))
+    }
+
+    /** Called on an IO worker. Reserve the generation when enqueuing, in the same order as
+     * resets. Only a committed restore can invalidate checkpoints from the active player. */
+    internal fun merge(rules: Map<String, PlaybackRule>, positions: Map<String, ResumePosition>) {
+        if (rules.isEmpty() && positions.isEmpty()) return
+        val result = synchronized(this) {
+            val revision = if (positions.isEmpty()) null else resetSequence.incrementAndGet()
+            executor.submit {
+                val previous = mutable.value
+                val merged = rules.mapValues { (key, rule) -> rule.mergedOver(previous.rules[key]) }
+                database.writableDatabase.transaction {
+                    for (rule in merged.values) writeRule(rule)
+                    for (position in positions.values) writePosition(position)
+                }
+                if (revision != null) {
+                    for (uri in positions.keys) trackResets.merge(uri, revision) { old, new -> maxOf(old, new) }
+                }
+                mutable.value = previous.copy(
+                    rules = if (rules.isEmpty()) previous.rules else previous.rules + merged,
+                    positions = if (positions.isEmpty()) previous.positions else previous.positions + positions,
+                    rulesRevision = if (rules.isEmpty()) previous.rulesRevision else previous.rulesRevision + 1,
+                )
+                if (rules.isNotEmpty()) listeners.forEach { it(Change.Rules) }
+                if (revision != null) listeners.forEach { it(Change.Reset(positions.keys, revision, restored = true)) }
+            }
+        }
+        result.get()
+    }
+
     /** A reset also seeks an active matching podcast to its beginning. */
     @Synchronized fun resetPositions(uris: Set<String>? = null) {
         val revision = resetSequence.incrementAndGet()

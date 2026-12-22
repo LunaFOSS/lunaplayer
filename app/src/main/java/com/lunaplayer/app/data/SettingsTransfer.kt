@@ -1,37 +1,32 @@
 package com.lunaplayer.app.data
 
-import android.util.JsonReader
-import android.util.JsonToken
 import com.lunaplayer.app.playback.AdvancedAudioSettings
 import com.lunaplayer.app.playback.AudioPresetCodec
 import com.lunaplayer.app.playback.PlaybackOptions
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.InputStream
-import java.io.StringReader
 
 internal data class PlayerSettings(
     val app: AppSettings,
     val audio: AdvancedAudioSettings,
     val options: PlaybackOptions,
     val skipSilence: Boolean,
+    val recordingLog: Boolean = false,
 )
 
-internal data class TransferRow(val id: String, val group: String, val title: String, val current: Any, val incoming: Any?) {
-    val changed get() = incoming != null && !sameValue(current, incoming)
-}
+internal data class TransferRow(
+    val id: String,
+    val group: String,
+    val title: String,
+    val current: Any,
+    val incoming: Any?,
+    val changed: Boolean = incoming != null && !sameValue(current, incoming),
+)
 
 internal data class PlayerSettingsFile(val versionName: String, val values: Map<String, Any>)
 
 internal object SettingsTransfer {
-    private const val FORMAT = "lunaplayer.settings"
-    private const val MAX_BYTES = 128 * 1024
-
-    fun export(settings: PlayerSettings, selected: Set<String>, versionName: String): String {
-        val values = rows(settings).filter { it.id in selected }.associate { it.id to it.current }
-        require(values.isNotEmpty() && values.size == selected.size)
-        return encode(PlayerSettingsFile(versionName, values))
-    }
+    const val FORMAT = "lunaplayer.settings"
 
     fun audioPreset(text: String): PlayerSettingsFile {
         val audio = AudioPresetCodec.parse(text)
@@ -41,63 +36,6 @@ internal object SettingsTransfer {
         val settings = PlayerSettings(AppSettings(), audio, PlaybackOptions(), false)
         val sound = rows(settings).filter { it.id.startsWith("audio.") && (json || it.id in eq) }
         return PlayerSettingsFile("", sound.associate { it.id to it.current })
-    }
-
-    fun encode(file: PlayerSettingsFile): String {
-        val text = JSONObject().put("format", FORMAT).put("version", 1).put("app", file.versionName)
-            .put("values", JSONObject(file.values)).toString()
-        require(text.toByteArray().size <= MAX_BYTES) { "Settings file exceeds 128 KiB." }
-        return text
-    }
-
-    fun read(input: InputStream): PlayerSettingsFile {
-        val bytes = readBounded(input, MAX_BYTES)
-        require(bytes.size <= MAX_BYTES) { "Settings file exceeds 128 KiB." }
-        val file = try {
-            JsonReader(StringReader(bytes.decodeToString(throwOnInvalidSequence = true))).use { reader ->
-                val root = readValue(reader, 0) as JSONObject
-                require(reader.peek() == JsonToken.END_DOCUMENT)
-                root
-            }
-        } catch (e: Exception) {
-            throw IllegalArgumentException("Invalid settings file.", e)
-        }
-        require(file.opt("format") == FORMAT) { "Choose a Luna Player settings export." }
-        require(file.opt("version") == 1) { "Unsupported settings version." }
-        val version = file.opt("app") as? String ?: ""
-        require(version.length <= 64 && version.none(Char::isISOControl)) { "Invalid app version." }
-        val values = requireNotNull(file.optJSONObject("values")) { "Missing settings." }
-        val entries = values.keys().asSequence().associateWith { values.get(it) }
-        require(entries.isNotEmpty()) { "No settings in this file." }
-        return PlayerSettingsFile(version, entries)
-    }
-
-    private fun readValue(reader: JsonReader, depth: Int): Any {
-        require(depth <= 12)
-        return when (reader.peek()) {
-            JsonToken.BEGIN_OBJECT -> JSONObject().apply {
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    val key = reader.nextName()
-                    require(!has(key))
-                    put(key, readValue(reader, depth + 1))
-                }
-                reader.endObject()
-            }
-            JsonToken.BEGIN_ARRAY -> JSONArray().apply {
-                reader.beginArray()
-                while (reader.hasNext()) {
-                    require(length() < 64)
-                    put(readValue(reader, depth + 1))
-                }
-                reader.endArray()
-            }
-            JsonToken.NUMBER -> reader.nextString().let { it.toIntOrNull() ?: it.toDouble().also { n -> require(n.isFinite()) } }
-            JsonToken.BOOLEAN -> reader.nextBoolean()
-            JsonToken.STRING -> reader.nextString().also { require(it.length <= 256) }
-            JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
-            else -> error("Incomplete JSON")
-        }
     }
 
     fun rows(settings: PlayerSettings, file: PlayerSettingsFile? = null): List<TransferRow> {
@@ -110,6 +48,7 @@ internal object SettingsTransfer {
     }
 
     fun apply(settings: PlayerSettings, file: PlayerSettingsFile, selected: Set<String>): PlayerSettings {
+        if (selected.isEmpty()) return settings
         require(file.values.keys.containsAll(selected)) { "Select settings from this file." }
         val changed = file.values.filterKeys { it in selected }
         val edit = Registry(settings, changed)
@@ -140,6 +79,13 @@ internal object SettingsTransfer {
             .put("waveformSeekbar", app.waveformSeekbar).put("playerGestures", app.playerGestures)
             .put("minimumDurationSeconds", app.minimumDurationSeconds).put("sort", app.sort)
             .put("descending", app.descending).put("skipSilence", base.skipSilence)
+            .put("recordingLog", base.recordingLog)
+        private val scan = JSONObject().apply {
+            put("includedFolders", JSONArray(app.scanRules.includedFolders))
+            put("excludedFolders", JSONArray(app.scanRules.excludedFolders))
+            put("blockedNames", JSONArray(app.scanRules.blockedNames))
+            put("blockedPatterns", JSONArray(app.scanRules.blockedPatterns))
+        }
         private val views = JSONObject()
         private val presentation = LibraryPresentationCodec.encode(libraryViewKeys.associateWith(app::libraryPresentationFor))
 
@@ -161,6 +107,8 @@ internal object SettingsTransfer {
             fields("Mini player", "navigation", navigation, "miniPlayerArtwork", "miniPlayerProgress", "miniPlayerLayout",
                 "miniPlayerMetadata", "miniPlayerControls", "miniPlayerControlsPlacement", "miniPlayerProgressPlacement", "miniPlayerBackground")
             fields("Library", "app", general, "minimumDurationSeconds", "sort", "descending")
+            fields("Scanning", "scan", scan, "includedFolders", "excludedFolders", "blockedNames", "blockedPatterns")
+            field("Local logging", "logs.recording", "Record local log", general, "recordingLog")
             fields("Library", "appearance", appearance, "scrollLetters", "scrollHaptics")
             fields("Library", "navigation", navigation, "libraryCategories")
             for (key in libraryViewKeys) {
@@ -171,7 +119,7 @@ internal object SettingsTransfer {
             }
             fields("Playback", "playback", options, "autoCrossfade", "crossfadeMs", "manualCrossfadeMs", "fadeCurve",
                 "pauseFadeMs", "seekFadeMs", "gapMs", "preloadSeconds", "seekJumpSeconds", "previousRestartMs",
-                "previousRestartsTrack", "sleepFinishTrack", "sleepFadeMs", "skipOnError")
+                "previousRestartsTrack", "stopAfterCurrent", "sleepFinishTrack", "sleepFadeMs", "skipOnError")
             fields("Playback", "app", general, "skipSilence")
             together("Playback", "playback.silence", "Silence detection", options, "silenceThresholdDb", "silenceMinMs", "silencePaddingMs")
             fields("Output and devices", "playback", options, "audioFocus", "duckBehavior", "duckVolume", "resumeAfterFocus",
@@ -218,14 +166,21 @@ internal object SettingsTransfer {
                 if ("view.$key" in changes) updatedViews[key] = views.getString(key)
                 if ("presentation.$key" in changes) updatedLists[key] = decoded.getValue(key)
             }
-            val settings = app.copy(theme = theme, keepScreenOn = general.getBoolean("keepScreenOn"),
+            fun scanList(key: String): List<String> {
+                val items = scan.getJSONArray(key)
+                return List(items.length()) { items.get(it) as String }
+            }
+            val scanRules = ScanRules(scanList("includedFolders"), scanList("excludedFolders"),
+                scanList("blockedNames"), scanList("blockedPatterns")).normalized()
+            require(scanRules.validationError() == null) { "Invalid scan pattern." }
+            val settings = app.copy(scanRules = scanRules, theme = theme, keepScreenOn = general.getBoolean("keepScreenOn"),
                 artworkBackground = general.getBoolean("artworkBackground"),
                 animateArtworkBackground = general.getBoolean("animateArtworkBackground"),
                 waveformSeekbar = general.getBoolean("waveformSeekbar"), playerGestures = general.getBoolean("playerGestures"),
                 minimumDurationSeconds = minimum, sort = sort, descending = general.getBoolean("descending"),
                 libraryViews = updatedViews, libraryPresentation = updatedLists, appearance = AppearanceCodec.decode(appearance))
             return PlayerSettings(settings, AudioPresetCodec.parse(audio.toString()), PlaybackOptions.deserialize(options.toString()),
-                general.getBoolean("skipSilence"))
+                general.getBoolean("skipSilence"), general.getBoolean("recordingLog"))
         }
     }
 }
@@ -233,6 +188,9 @@ internal object SettingsTransfer {
 private val wordBoundary = Regex("([a-z])([A-Z])")
 
 internal fun settingName(key: String): String = when (key) {
+    "stopAfterCurrent" -> "Stop after current track"
+    "blockedNames" -> "Excluded filenames"
+    "blockedPatterns" -> "Filename exclusion patterns"
     "uiScale" -> "Interface size"
     "textScale" -> "Text size"
     "minimumDurationSeconds" -> "Minimum track length (seconds)"
@@ -250,7 +208,7 @@ internal fun settingName(key: String): String = when (key) {
         .replaceFirstChar { it.uppercase() }
 }
 
-private fun sameValue(left: Any, right: Any): Boolean = when {
+internal fun sameValue(left: Any, right: Any): Boolean = when {
     left is Number && right is Number -> left.toDouble() == right.toDouble() ||
         (left is Float || right is Float) && left.toFloat() == right.toFloat()
     left is JSONArray && right is JSONArray -> left.length() == right.length() &&

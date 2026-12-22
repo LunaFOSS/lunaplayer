@@ -86,6 +86,26 @@ class LibraryStore(context: Context) {
         }
         set(value) { write("playlists", encodePlaylists(value)) }
 
+    /** A playlist's identity survives renames. Matching IDs keep their place and new
+     * playlists follow in backup order, even when two playlist names coincide. */
+    @Synchronized
+    internal fun mergeCollections(additions: Set<String>, lists: List<Playlist>) {
+        val combined = if (lists.isEmpty()) null else {
+            val byId = playlists.associateByTo(linkedMapOf()) { it.id }
+            lists.forEach { byId[it.id] = it }
+            byId.values.toList()
+        }
+        replaceCollections(if (additions.isEmpty()) null else favorites + additions, combined)
+    }
+
+    private fun replaceCollections(favorites: Set<String>?, playlists: List<Playlist>?) {
+        if (favorites == null && playlists == null) return
+        val edit = preferences.edit()
+        if (favorites != null) edit.putStringSet("favorites", favorites)
+        if (playlists != null) edit.putString("playlists", encodePlaylists(playlists).toString())
+        check(edit.commit()) { "Could not save the updated favorites and playlists." }
+    }
+
     private fun encodePlaylists(lists: List<Playlist>) = JSONArray().apply {
         lists.distinctBy { it.id }.forEach { playlist ->
             put(JSONObject().apply {
@@ -195,10 +215,7 @@ class LibraryStore(context: Context) {
         val allIds = ids + importedTracks.filter { it.uri in uris }.map { it.id }
         val retainedImports = importedTracks.filterNot { it.id in allIds || it.uri in uris }
         val retained = playlists.map { it.copy(trackIds = it.trackIds.filterNot(allIds::contains)) }
-        val encoded = encodePlaylists(retained)
-        check(preferences.edit().putStringSet("favorites", favorites - allIds).putString("playlists", encoded.toString()).commit()) {
-            "Could not save the updated favorites and playlists."
-        }
+        replaceCollections(favorites - allIds, retained)
         // Keep alias IDs discoverable until organization references are durably removed.
         // If import persistence is interrupted, journal replay can safely repeat this cleanup.
         importedTracks = retainedImports

@@ -58,7 +58,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.pow
 
 /**
@@ -139,7 +138,8 @@ class PlaybackService : MediaSessionService() {
                     path == folder || path.startsWith("$folder/")
                 } ?: (change.uris == null || current.uri in change.uris))
                 if (resetCurrent && playbackRules.state.value.enabled(current, PlaybackRuleFeature.Podcast)) {
-                    if (tagEditToken != null) tagEditPositionMs = 0 else seekWithinTrack(0)
+                    val position = if (change.restored) playbackRules.state.value.resumePosition(current) else 0L
+                    if (tagEditToken != null) tagEditPositionMs = position else seekWithinTrack(position)
                     savePlayback()
                 }
             }
@@ -1004,12 +1004,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 PlaybackCommands.SLEEP -> {
                     val minutes = args.getInt(PlaybackCommands.SLEEP_MINUTES).coerceIn(0, 1440)
-                    handler.removeCallbacks(sleepAction)
-                    sleepAfterTrack = false
-                    updateEndPolicy()
-                    sleepEndTimeMs = if (minutes == 0) null else System.currentTimeMillis() + minutes * 60_000L
-                    preferences.edit().putLong("sleepEndTimeMs", sleepEndTimeMs ?: 0).apply()
-                    if (minutes > 0) handler.postDelayed(sleepAction, minutes * 60_000L)
+                    scheduleSleep(if (minutes == 0) null else System.currentTimeMillis() + minutes * 60_000L)
                     SessionResult.RESULT_SUCCESS
                 }
                 PlaybackCommands.SOUND -> {
@@ -1037,6 +1032,16 @@ class PlaybackService : MediaSessionService() {
                 return widgetHandoff()
             return Futures.immediateFuture(SessionResult(result))
         }
+    }
+
+    private fun scheduleSleep(endTime: Long?, finishTrack: Boolean = false) {
+        handler.removeCallbacks(sleepAction)
+        val now = System.currentTimeMillis()
+        sleepEndTimeMs = endTime?.takeIf { it > now }?.coerceAtMost(now + 86_400_000L)
+        sleepAfterTrack = finishTrack
+        updateEndPolicy()
+        preferences.edit().putLong("sleepEndTimeMs", sleepEndTimeMs ?: 0).apply()
+        sleepEndTimeMs?.let { handler.postDelayed(sleepAction, it - now) }
     }
 
     private fun resetSound() {
@@ -1131,9 +1136,7 @@ class PlaybackService : MediaSessionService() {
             if (presets.hasProfile(activeDeck.path.deviceKey)) putString("outputProfile", activeDeck.path.device)
             loop?.let { putString("loopTrack", it.trackId); putLong("loopA", it.startMs); putLong("loopB", it.endMs ?: -1) }
             val bookmarks = JSONArray()
-            logical.current?.let { track -> presets.bookmarks(track.id).forEach { bookmark ->
-                bookmarks.put(JSONObject().put("id", bookmark.id).put("track", bookmark.trackId).put("title", bookmark.title).put("position", bookmark.positionMs))
-            } }
+            logical.current?.let { track -> presets.bookmarks(track.id).forEach { bookmarks.put(it.json()) } }
             putString("bookmarks", bookmarks.toString())
         }
         session?.setSessionExtras(extras)
@@ -1203,6 +1206,62 @@ class PlaybackService : MediaSessionService() {
         savePlayback()
     }
 
+    private fun capturePlayback(edit: PlaybackQueue.Edit.CapturePlayback) {
+        check(restoreComplete)
+        sampleListening()
+        listening.flush()
+        checkpointPodcast()
+        // The immutable source and ordering references cross threads by token. Filtering
+        // temporary tracks, resolving IDs and encoding the backup happen on the IO worker.
+        val snapshot = QueueBackup(logical.source, logical.order, logical.explicitNext, logical.index,
+            tagEditPositionMs ?: player.currentPosition.coerceAtLeast(0), logical.shuffle, queue.repeatMode,
+            loop?.startMs, loop?.endMs)
+        val parameters = parameterRequest ?: player.playbackParameters
+        edit.result.complete(snapshot to TransportBackup(userVolume, parameters.speed, parameters.pitch,
+            sleepEndTimeMs, sleepAfterTrack))
+    }
+
+    private fun restoreBackup(edit: PlaybackQueue.Edit.RestorePlayback) {
+        check(restoreComplete)
+        if (edit.queue == null && edit.transport == null) return
+        check(tagEditToken == null)
+        edit.queue?.let { saved ->
+            // A temporary external play can leave no durable sources. Its backup carries
+            // the mode choices, never an instruction to clear the listener's current queue.
+            if (saved.source.isEmpty()) {
+                if (logical.shuffle != saved.shuffle) changeShuffle(saved.shuffle)
+                if (queue.repeatMode != saved.repeat) transport.repeatMode = saved.repeat
+                return@let
+            }
+            require(saved.source.all { it.isLocalAudio && !it.isPlaybackOnly })
+            requestPause(0)
+            if (requiresEngineReset(player.playerError)) recoverEngine(resume = false)
+            queueGeneration++
+            listeningDiscontinuity = true
+            listeningNewVisit = true
+            queue.repeatMode = saved.repeat
+            player.repeatMode = if (saved.repeat == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            logical.restoreShuffle(saved.shuffle)
+            logical.replace(saved.source, saved.index, saved.order, saved.explicitNext)
+            logical.refreshExclusions()
+            loop = null
+            queue.select(logical.index, saved.positionMs, play = false)
+            saved.loopStart?.let { start -> logical.current?.let { loop = LoopRegion(it.id, start, saved.loopEnd) } }
+            updateEndPolicy()
+            transport.notifyOrderChanged()
+            persistQueue()
+        }
+        edit.transport?.let { controls ->
+            handler.removeCallbacks(applyParameters)
+            parameterRequest = PlaybackParameters(controls.speed, controls.pitch)
+            applyParameters.run()
+            userVolume = controls.volume
+            applyDeckVolumes()
+            scheduleSleep(controls.sleepEndTimeMs, controls.sleepFinishingTrack)
+        }
+        savePlayback()
+    }
+
     private fun applyQueueEdit(edit: PlaybackQueue.Edit) {
         val expectedQueue = when (edit) {
             is PlaybackQueue.Edit.Remove -> edit.expectedQueue
@@ -1215,6 +1274,8 @@ class PlaybackService : MediaSessionService() {
         // identical adjacent duplicates swap without changing the current position.
         if (expectedQueue != null && expectedQueue !== PlaybackQueue.snapshot.value.tracks) throw StaleQueueSnapshot()
         when (edit) {
+            is PlaybackQueue.Edit.CapturePlayback -> { capturePlayback(edit); return }
+            is PlaybackQueue.Edit.RestorePlayback -> { restoreBackup(edit); return }
             is PlaybackQueue.Edit.BeginTagEdit -> { beginTagEdit(edit.token, edit.uri); return }
             is PlaybackQueue.Edit.CompleteTagEdit -> { completeTagEdit(edit.token, edit.updated); return }
             is PlaybackQueue.Edit.BeginDeletion -> {
@@ -1270,6 +1331,7 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             PlaybackQueue.Edit.Clear -> { checkpointPodcast(); cancelTransitions(); loop = null; logical.replace(emptyList(), 0); queue.select(0, play = false) }
+            is PlaybackQueue.Edit.CapturePlayback, is PlaybackQueue.Edit.RestorePlayback,
             is PlaybackQueue.Edit.BeginTagEdit, is PlaybackQueue.Edit.CompleteTagEdit,
             is PlaybackQueue.Edit.BeginDeletion, is PlaybackQueue.Edit.CompleteDeletion,
             is PlaybackQueue.Edit.Play, PlaybackQueue.Edit.TogglePlayback -> error("Handled above")

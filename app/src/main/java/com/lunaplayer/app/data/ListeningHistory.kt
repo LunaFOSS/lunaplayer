@@ -3,6 +3,7 @@ package com.lunaplayer.app.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import com.lunaplayer.app.debug.DebugLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +52,27 @@ class ListeningHistory private constructor(context: Context) {
                 while (cursor.moveToNext()) put(cursor.getString(0), TrackListeningStats(cursor.getLong(1), cursor.getLong(2), cursor.getLong(3)))
             }
         }
+    }
+
+    /** A repeated import must neither count a listen twice nor erase newer activity. */
+    internal suspend fun merge(stats: Map<String, TrackListeningStats>) = withContext(dispatcher) {
+        if (stats.isEmpty()) return@withContext
+        database.writableDatabase.transaction {
+            compileStatement("INSERT OR IGNORE INTO listening VALUES(?, ?, ?, ?)").use { insert ->
+                for ((id, item) in stats) {
+                    insert.bindString(1, id)
+                    insert.bindLong(2, item.playCount)
+                    insert.bindLong(3, item.listenedMs)
+                    insert.bindLong(4, item.lastPlayedAt)
+                    if (insert.executeInsert() == -1L) {
+                        execSQL("UPDATE listening SET plays = MAX(plays, ?), listened_ms = MAX(listened_ms, ?), " +
+                            "last_played = MAX(last_played, ?) WHERE track_id = ?",
+                            arrayOf<Any>(item.playCount, item.listenedMs, item.lastPlayedAt, id))
+                    }
+                }
+            }
+        }
+        changes.value++
     }
 
     fun observe(id: String) = revision.map {

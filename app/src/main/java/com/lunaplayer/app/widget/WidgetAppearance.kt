@@ -1,6 +1,9 @@
 package com.lunaplayer.app.widget
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.annotation.IdRes
 import androidx.annotation.LayoutRes
 import com.lunaplayer.app.R
@@ -186,18 +189,89 @@ private fun JSONObject.textStyle(default: WidgetTextStyle, minimum: Int, maximum
     bold = optBoolean("bold", default.bold), italic = optBoolean("italic", default.italic), font = enumValue(this, "font", default.font),
     alignment = enumValue(this, "alignment", default.alignment), color = optionalColor("color"))
 
-/** One record per widget: changing one instance never changes another. Call on an IO dispatcher. */
+/** Widget IDs are local to this launcher. Keep unmatched layouts until an instance is placed. */
 internal object WidgetPreferences {
     private fun preferences(context: Context) = context.getSharedPreferences("luna_widget_appearance", Context.MODE_PRIVATE)
+    private fun waitingKey(artwork: Boolean) = if (artwork) "waiting-artwork" else "waiting-compact"
+
+    private fun waiting(context: Context, artwork: Boolean): List<WidgetAppearance> {
+        val stored = preferences(context).getString(waitingKey(artwork), null) ?: return emptyList()
+        val rows = JSONArray(stored)
+        return List(rows.length()) { WidgetAppearance.fromJson(rows.getJSONObject(it).toString(), artwork) }
+    }
+
+    fun waitingCounts(context: Context): Pair<Int, Int> {
+        val prefs = preferences(context)
+        fun count(artwork: Boolean) = prefs.getString(waitingKey(artwork), null)?.let { JSONArray(it).length() } ?: 0
+        return count(false) to count(true)
+    }
+
+    private fun SharedPreferences.Editor.setWaiting(artwork: Boolean, values: List<WidgetAppearance>) {
+        if (values.isEmpty()) remove(waitingKey(artwork))
+        else putString(waitingKey(artwork), JSONArray(values.map { JSONObject(it.serialize()) }).toString())
+    }
+
     fun read(context: Context, id: Int, artworkProvider: Boolean): WidgetAppearance =
         preferences(context).getString(id.toString(), null)?.let { WidgetAppearance.fromJson(it, artworkProvider) }
             ?: WidgetAppearance.defaultFor(artworkProvider)
-    fun save(context: Context, id: Int, value: WidgetAppearance): Boolean = preferences(context).edit()
-        .putString(id.toString(), value.serialize()).commit()
-    fun delete(context: Context, ids: IntArray) {
+
+    /** Opening a configuration activity can be cancelled before the launcher actually adds the widget. */
+    @Synchronized fun draft(context: Context, id: Int, artwork: Boolean): WidgetAppearance {
+        if (!preferences(context).contains(id.toString())) waiting(context, artwork).firstOrNull()?.let { return it }
+        return read(context, id, artwork)
+    }
+
+    fun save(context: Context, id: Int, value: WidgetAppearance): Boolean = save(context, id, value, null)
+
+    @Synchronized fun save(context: Context, id: Int, value: WidgetAppearance, artwork: Boolean?): Boolean {
+        val prefs = preferences(context)
+        val editor = prefs.edit().putString(id.toString(), value.serialize())
+        if (artwork != null && !prefs.contains(id.toString()) && prefs.contains(waitingKey(artwork))) {
+            editor.setWaiting(artwork, waiting(context, artwork).drop(1))
+        }
+        return editor.commit()
+    }
+
+    private fun instances(context: Context, artwork: Boolean): List<Int> {
+        val type = if (artwork) ArtworkPlayerWidget::class.java else CompactPlayerWidget::class.java
+        return AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, type)).sorted()
+    }
+
+    @Synchronized fun layouts(context: Context): WidgetLayouts {
+        fun layoutsFor(artwork: Boolean) = instances(context, artwork).map { read(context, it, artwork) } + waiting(context, artwork)
+        return WidgetLayouts(layoutsFor(false), layoutsFor(true))
+    }
+
+    @Synchronized fun importLayouts(context: Context, layouts: WidgetLayouts) {
+        val editor = preferences(context).edit()
+        for (artwork in listOf(false, true)) {
+            val ids = instances(context, artwork)
+            val incoming = layouts.forProvider(artwork)
+            ids.zip(incoming).forEach { (id, layout) -> editor.putString(id.toString(), layout.serialize()) }
+            val extra = incoming.drop(ids.size)
+            editor.setWaiting(artwork, extra + waiting(context, artwork).drop(extra.size))
+        }
+        check(editor.commit()) { "Could not save widget layouts." }
+    }
+
+    /** Launchers can add widgets without opening the configuration activity. */
+    @Synchronized fun placed(context: Context, ids: IntArray, artwork: Boolean) {
+        val prefs = preferences(context)
+        if (!prefs.contains(waitingKey(artwork))) return
+        val layouts = waiting(context, artwork)
+        val targets = instances(context, artwork).filter { it in ids && !prefs.contains(it.toString()) }.take(layouts.size)
+        if (targets.isEmpty()) return
+        val editor = prefs.edit()
+        targets.zip(layouts).forEach { (id, appearance) -> editor.putString(id.toString(), appearance.serialize()) }
+        editor.setWaiting(artwork, layouts.drop(targets.size))
+        check(editor.commit()) { "Could not apply restored widget layout." }
+    }
+
+    @Synchronized fun delete(context: Context, ids: IntArray) {
         preferences(context).edit().also { editor -> ids.forEach { editor.remove(it.toString()) } }.commit()
     }
-    fun restore(context: Context, oldIds: IntArray, newIds: IntArray) {
+
+    @Synchronized fun restore(context: Context, oldIds: IntArray, newIds: IntArray) {
         val preferences = preferences(context)
         val records = oldIds.zip(newIds).map { (old, new) -> new to preferences.getString(old.toString(), null) }
         preferences.edit().also { editor ->

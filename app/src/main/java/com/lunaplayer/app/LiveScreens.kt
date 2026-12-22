@@ -131,13 +131,13 @@ internal fun LiveAppearanceScreen(vm: LunaViewModel, settings: AppSettings, onBa
 }
 
 @Composable
-internal fun LiveTransferScreen(vm: LunaViewModel, settings: AppSettings, onBack: () -> Unit,
+internal fun LiveTransferScreen(vm: LunaViewModel, onBack: () -> Unit,
     onProfiles: () -> Unit, initialPresets: Boolean, active: Boolean) {
     val player = vm.player
     val playback by remember(player) {
         player.state.map { PlaybackState(connected = it.connected, audio = it.audio, options = it.options,
             skipSilence = it.skipSilence, presets = it.presets) }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = PlaybackState())
-    SettingsTransferScreen(settings, vm::settings, playback, rememberSoundActions(player),
+    SettingsTransferScreen(vm.transfers, playback, rememberSoundActions(player),
         onBack, onProfiles, initialPresets, active)
 }

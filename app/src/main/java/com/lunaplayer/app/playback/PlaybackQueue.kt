@@ -1,6 +1,7 @@
 package com.lunaplayer.app.playback
 
 import com.lunaplayer.app.data.Track
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
@@ -29,6 +30,10 @@ internal object PlaybackQueue {
         data class CompleteTagEdit(val token: String, val updated: Track?) : Edit
         data class BeginDeletion(val token: String, val uri: String) : Edit
         data class CompleteDeletion(val token: String, val deletedUris: Set<String>) : Edit
+        class CapturePlayback : Edit {
+            val result = CompletableDeferred<Pair<QueueBackup<Track>, TransportBackup>>()
+        }
+        class RestorePlayback(val queue: QueueBackup<Track>?, val transport: TransportBackup?) : Edit
         data object TogglePlayback : Edit
         data object Clear : Edit
     }
