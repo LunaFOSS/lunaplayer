@@ -77,47 +77,52 @@ fun DebugLogScreen(onBack: () -> Unit, settings: AppSettings? = null,
     BackHandler(active, onBack)
     Column(Modifier.fillMaxSize()) {
         PageHeader("Local logging", onBack = onBack, parentTitle = "Settings", backDescription = "Back to settings")
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        val controls: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("Record local log", style = MaterialTheme.typography.titleMedium)
+                    Text(if (recording) "Recording · stays on until you turn it off" else "Off · saved logs remain available",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(recording, onCheckedChange = { enabled -> action {
+                    log.setRecording(enabled)
+                    if (enabled && settings != null) log.log("Appearance", "Theme=${settings.theme}; textScale=${settings.appearance.textScale}")
+                } }, enabled = ready && !busy, modifier = Modifier.testTag("Record local log"))
+            }
+            Text("Records app navigation, playback events and errors. No audio, song names, file paths or search text. Keeps up to 512 KiB of recent entries on this device. Nothing is sent automatically.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(enabled = lines.isNotEmpty() && !busy, onClick = { action {
+                    val all = log.snapshot()
+                    val tail = if (all.length > 200_000) all.takeLast(200_000).substringAfter('\n') else all
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("Luna Player local log", tail))
+                    notice = if (tail.length < all.length) "Copied newest entries. Save or share for the full log." else "Log copied"
+                } }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Copy") }
+                TextButton(enabled = lines.isNotEmpty() && !busy, onClick = { action {
+                    val intent = createLogShareIntent(context, log)
+                    val chooser = Intent.createChooser(intent, "Share local log")
+                    notice = if (context.launchShareChooser(chooser, lifecycle)) null else SHARE_INTERRUPTED
+                } }) { Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Share") }
+                TextButton(enabled = lines.isNotEmpty() && !busy, onClick = { save.launch(playerExportName("log", "txt")) }) {
+                    Icon(Icons.Outlined.SaveAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save")
+                }
+                TextButton(enabled = ready && !busy, onClick = { confirmClear = true }) {
+                    Icon(Icons.Outlined.DeleteSweep, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Clear")
+                }
+            }
+            (problem ?: notice)?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)) }
+        }
+        SettingsPanes(Modifier.weight(1f).fillMaxWidth(), summary = controls) { split ->
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("Local log content"),
                 contentPadding = PaddingValues(start = 20.dp, end = StandardScrollContentEnd, bottom = 24.dp)) {
                 item {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Record local log", style = MaterialTheme.typography.titleMedium)
-                            Text(if (recording) "Recording · stays on until you turn it off" else "Off · saved logs remain available",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(recording, onCheckedChange = { enabled -> action {
-                            log.setRecording(enabled)
-                            if (enabled && settings != null) log.log("Appearance", "Theme=${settings.theme}; textScale=${settings.appearance.textScale}")
-                        } }, enabled = ready && !busy, modifier = Modifier.testTag("Record local log"))
+                    if (!split) {
+                        controls()
+                        HorizontalDivider()
                     }
-                    Text("Records app navigation, playback events and errors. No audio, song names, file paths or search text. Keeps up to 512 KiB of recent entries on this device. Nothing is sent automatically.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(enabled = lines.isNotEmpty() && !busy, onClick = { action {
-                            val all = log.snapshot()
-                            val tail = if (all.length > 200_000) all.takeLast(200_000).substringAfter('\n') else all
-                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                .setPrimaryClip(ClipData.newPlainText("Luna Player local log", tail))
-                            notice = if (tail.length < all.length) "Copied newest entries. Save or share for the full log." else "Log copied"
-                        } }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Copy") }
-                        TextButton(enabled = lines.isNotEmpty() && !busy, onClick = { action {
-                            val intent = createLogShareIntent(context, log)
-                            val chooser = Intent.createChooser(intent, "Share local log")
-                            notice = if (context.launchShareChooser(chooser, lifecycle)) null else SHARE_INTERRUPTED
-                        } }) { Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Share") }
-                        TextButton(enabled = lines.isNotEmpty() && !busy, onClick = { save.launch(playerExportName("log", "txt")) }) {
-                            Icon(Icons.Outlined.SaveAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save")
-                        }
-                        TextButton(enabled = ready && !busy, onClick = { confirmClear = true }) {
-                            Icon(Icons.Outlined.DeleteSweep, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Clear")
-                        }
-                    }
-                    (problem ?: notice)?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 8.dp)) }
-                    HorizontalDivider()
                     Text(if (recording) "Live log" else "Saved log", style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(vertical = 12.dp))
                     if (lines.isEmpty()) Text("No entries yet. Turn recording on, reproduce the issue, then return here to save or share the log.",

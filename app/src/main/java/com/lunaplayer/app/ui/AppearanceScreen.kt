@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -25,7 +27,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -35,13 +37,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lunaplayer.app.data.*
 import com.lunaplayer.app.playback.PlaybackState
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.abs
@@ -72,22 +74,18 @@ fun AppearanceScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var resetSection by rememberSaveable { mutableStateOf<AppearanceSection?>(null) }
-    val windowConfiguration = LocalConfiguration.current
-    var landscape by rememberSaveable { mutableStateOf(windowConfiguration.screenWidthDp > windowConfiguration.screenHeightDp) }
+    val landscapeWindow = isLandscapeWindow()
+    var landscape by rememberSaveable { mutableStateOf(landscapeWindow) }
     var followPortraitConfirmation by rememberSaveable { mutableStateOf(false) }
     var displayed by remember(settings) { mutableStateOf(settings) }
     val a = displayed.appearance
     val p = a.playerForOrientation(landscape)
     val n = a.navigation
     val scrollStates = AppearanceSection.entries.map { rememberLazyListState() }
-    val scope = rememberCoroutineScope()
-    var initialGroupApplied by rememberSaveable(initialSection, initialGroup) { mutableStateOf(false) }
-    LaunchedEffect(initialSection, initialGroup) {
-        if (!initialGroupApplied) {
-            initialGroup?.let { scrollStates[initialSection.ordinal].scrollToItem(it.coerceAtLeast(0)) }
-            initialGroupApplied = true
-        }
-    }
+    val libraryScroll = rememberScrollState()
+    val interfaceScroll = rememberScrollState()
+    val primaryScroll = if (section == AppearanceSection.LIBRARY) libraryScroll else interfaceScroll
+    var requestedGroup by rememberSaveable(initialSection, initialGroup) { mutableStateOf(initialGroup) }
     fun change(next: AppSettings) { displayed = next; onSettingsChange(next) }
     fun appearance(next: AppearancePreferences) = change(displayed.copy(appearance = next.normalized()))
     fun player(next: PlayerAppearance) = appearance(a.withPlayerForOrientation(landscape, next))
@@ -96,76 +94,48 @@ fun AppearanceScreen(
     fun preview(next: AppearancePreferences) { displayed = displayed.copy(appearance = next.normalized()) }
     fun commit() { onSettingsChange(displayed) }
     BackHandler(active, onBack)
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Appearance") }, navigationIcon = {
-            IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-        }, actions = {
-            IconButton({ searchOpen = true }) { Icon(Icons.Rounded.Search, "Search appearance settings") }
-            Box {
-                TextButton({ presetsOpen = true }) { Text("Presets"); Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp)) }
-                DropdownMenu(presetsOpen, { presetsOpen = false }) {
-                    DropdownMenuItem(text = { Text("My appearance profiles") }, leadingIcon = {
-                        Icon(Icons.Rounded.Bookmarks, null)
-                    }, onClick = { presetsOpen = false; profilesOpen = true })
-                    HorizontalDivider()
-                    listOf("balanced" to "Balanced", "artwork" to "Artwork", "compact" to "Compact", "details" to "Details").forEach { (id, label) ->
-                        DropdownMenuItem(text = { Column { Text(label); Text("${if (landscape) "Landscape" else "Portrait"} + shared background · ${presetDescription(id)}",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                            modifier = Modifier.semantics { contentDescription = "$label preset" }, onClick = {
-                                val preset = a.withPlayerPreset(id, landscape)
-                                change(displayed.copy(appearance = preset, artworkBackground = preset.background != "solid"))
-                                presetsOpen = false
-                            })
-                    }
+    val actions: @Composable RowScope.() -> Unit = {
+        IconButton({ searchOpen = true }) { Icon(Icons.Rounded.Search, "Search appearance settings") }
+        Box {
+            TextButton({ presetsOpen = true }) { Text("Presets"); Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp)) }
+            DropdownMenu(presetsOpen, { presetsOpen = false }) {
+                DropdownMenuItem(text = { Text("My appearance profiles") }, leadingIcon = {
+                    Icon(Icons.Rounded.Bookmarks, null)
+                }, onClick = { presetsOpen = false; profilesOpen = true })
+                HorizontalDivider()
+                listOf("balanced" to "Balanced", "artwork" to "Artwork", "compact" to "Compact", "details" to "Details").forEach { (id, label) ->
+                    DropdownMenuItem(text = { Column { Text(label); Text("${if (landscape) "Landscape" else "Portrait"} + shared background · ${presetDescription(id)}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                        modifier = Modifier.semantics { contentDescription = "$label preset" }, onClick = {
+                            val preset = a.withPlayerPreset(id, landscape)
+                            change(displayed.copy(appearance = preset, artworkBackground = preset.background != "solid"))
+                            presetsOpen = false
+                        })
                 }
             }
-        })
-    }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            val short = LocalConfiguration.current.screenHeightDp / LocalAppearance.current.uiScale < 550
-            if (section == AppearanceSection.MINI_PLAYER || section == AppearanceSection.NAVIGATION) {
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-                    Text("${if (section == AppearanceSection.MINI_PLAYER) "Mini-player" else "Navigation"} preview",
-                        Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (short) TextButton({ previewExpanded = true }, Modifier.padding(horizontal = 12.dp)) {
-                        Icon(Icons.Rounded.OpenInFull, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open preview")
-                    } else Box(Modifier.clearAndSetSemantics { contentDescription = "Mini player preview" }) {
-                        MiniDockPreview(displayed, track, repository)
-                    }
-                }
-            } else if (section == AppearanceSection.PLAYER || section == AppearanceSection.BACKGROUND) Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Row(Modifier.fillMaxWidth().height(if (short) 100.dp else 178.dp).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(if (landscape) (if (short) 132.dp else 160.dp) else (if (short) 65.dp else 105.dp)).fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp)).clearAndSetSemantics { contentDescription = "Player preview" },
-                        contentAlignment = Alignment.Center) {
-                        OrientationPlayerPreview(displayed, track, repository, landscape)
-                    }
-                    Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${if (landscape) "Landscape" else "Portrait"} preview", style = MaterialTheme.typography.titleSmall)
-                        if (!landscape) Text(track?.title ?: "Your player", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!short && !landscape) Text("Changes are saved automatically.", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton({ previewExpanded = true }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                            Icon(Icons.Rounded.OpenInFull, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Full screen preview")
-                        }
-                    }
-                }
+        }
+    }
+    val primaryGroup: @Composable () -> Unit = {
+        when (section) {
+            AppearanceSection.INTERFACE -> AppearanceGroup("Color") {
+                LunaColors(displayed.theme, listOf("system", "light", "dark"), { change(displayed.copy(theme = it)) },
+                    a.accent, appearanceAccentIds) { appearance(a.copy(accent = it)) }
             }
-            PrimaryScrollableTabRow(section.ordinal, edgePadding = 8.dp, minTabWidth = 64.dp) {
-                AppearanceSection.entries.forEach { item ->
-                    Tab(section == item, { section = item }, text = { Text(item.label) })
-                }
+            AppearanceSection.LIBRARY -> AppearanceGroup("Fast scrolling") {
+                AppearanceSwitch("Alphabet letters", "Jump through track and collection lists, including playlists and the queue. A–Z, # for numbers and punctuation, * for everything else.", a.scrollLetters) { appearance(a.copy(scrollLetters = it)) }
+                AppearanceSwitch("Letter vibration", "Tactile feedback when crossing letters", a.scrollHaptics) { appearance(a.copy(scrollHaptics = it)) }
+                Text("Drag the scrollbar to move quickly through any long list. Tap a letter to jump to that section.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (section == AppearanceSection.PLAYER || section == AppearanceSection.BACKGROUND)
-                PlayerOrientationTabs(landscape) { landscape = it }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            else -> Unit
+        }
+    }
+    val openPreview = { previewExpanded = true }
+    val scroll = scrollStates[section.ordinal]
+    val settingsList: @Composable (Boolean) -> Unit = { primaryBeside ->
+        Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().testTag("Appearance settings"),
-                state = scrollStates[section.ordinal], contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd, top = 16.dp, bottom = 16.dp),
+                state = scroll, contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd, top = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 when (section) {
                     AppearanceSection.PLAYER -> {
@@ -294,13 +264,9 @@ fun AppearanceScreen(
                         }
                     }
                     AppearanceSection.INTERFACE -> {
-                        item {
-                            AppearanceGroup("Color") {
-                                LunaColors(displayed.theme, listOf("system", "light", "dark"), { change(displayed.copy(theme = it)) },
-                                    a.accent, appearanceAccentIds) { appearance(a.copy(accent = it)) }
-                            }
-                        }
-                        item {
+                        // Changing interface size can move Color into or out of the list during a drag.
+                        if (!primaryBeside) item("color") { primaryGroup() }
+                        item("type") {
                             AppearanceGroup("Type and shape") {
                                 LunaInterfaceSize(a.uiScale) { appearance(a.copy(uiScale = it)) }
                                 AppearanceChoice("Font", a.font, listOf("default" to "Default", "condensed" to "Condensed", "serif" to "Serif", "mono" to "Monospace")) { appearance(a.copy(font = it)) }
@@ -312,7 +278,7 @@ fun AppearanceScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        item { AppearanceGroup("Display") {
+                        item("display") { AppearanceGroup("Display") {
                             AppearanceSwitch("Keep screen awake", "While Luna Player is open", displayed.keepScreenOn) { change(displayed.copy(keepScreenOn = it)) }
                         } }
                     }
@@ -367,13 +333,8 @@ fun AppearanceScreen(
                         } }
                     }
                     AppearanceSection.LIBRARY -> {
-                        item { AppearanceGroup("Fast scrolling") {
-                            AppearanceSwitch("Alphabet letters", "Jump through track and collection lists, including playlists and the queue. A–Z, # for numbers and punctuation, * for everything else.", a.scrollLetters) { appearance(a.copy(scrollLetters = it)) }
-                            AppearanceSwitch("Letter vibration", "Tactile feedback when crossing letters", a.scrollHaptics) { appearance(a.copy(scrollHaptics = it)) }
-                            Text("Drag the scrollbar to move quickly through any long list. Tap a letter to jump to that section.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } }
-                        item { AppearanceGroup("Library categories") {
+                        if (!primaryBeside) item("scrolling") { primaryGroup() }
+                        item("categories") { AppearanceGroup("Library categories") {
                             Text("Choose which categories appear and put them in your preferred order. Tracks stays available.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             (n.libraryCategories + libraryCategoryIds.filterNot { it in n.libraryCategories }).forEach { id ->
@@ -383,7 +344,7 @@ fun AppearanceScreen(
                                     onMove = { delta -> navigation(n.copy(libraryCategories = moved(n.libraryCategories, id, delta))) })
                             }
                         } }
-                        item { AppearanceGroup("List appearance") {
+                        item("list") { AppearanceGroup("List appearance") {
                             Text("Use List options in each library view to choose its layout, artwork, metadata, sorting and track-tap behavior.",
                                 style = MaterialTheme.typography.bodyMedium)
                         } }
@@ -395,7 +356,59 @@ fun AppearanceScreen(
                     }
                 }
             }
-            FastScrollBar(scrollStates[section.ordinal], Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            FastScrollOverlay(scroll)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val viewport = constraints
+        val compactPreview = maxHeight < 550.dp
+        val hasPreview = section.hasPlayerPreview || section.hasDockPreview
+        val split = landscapeWindow && maxWidth >= (if (hasPreview) 488.dp else 560.dp) && maxHeight >= 200.dp
+        val primaryBeside = split && !hasPreview
+        val sideFraction = if (primaryBeside) .46f else if (maxWidth < 560.dp) .37f else .43f
+        // Search entries refer to the same group in every layout. On a wide screen the
+        // first group of Library and Interface has its own scroll position in the left pane.
+        LaunchedEffect(section, requestedGroup) {
+            val group = requestedGroup ?: return@LaunchedEffect
+            if (primaryBeside && group == 0) primaryScroll.scrollTo(0)
+            else scroll.scrollToItem((group - if (primaryBeside) 1 else 0).coerceAtLeast(0))
+            requestedGroup = null
+        }
+        Column(Modifier.fillMaxSize()) {
+            if (landscapeWindow) PageHeader("Appearance", onBack = onBack, actions = actions)
+            else TopAppBar(title = { Text("Appearance") }, navigationIcon = {
+                IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+            }, actions = actions)
+            if (!landscapeWindow) PortraitAppearancePreview(section, displayed, track, repository, landscape, compactPreview, openPreview)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AdaptiveTabRow(AppearanceSection.entries.map { it.label }, section.ordinal,
+                    { section = AppearanceSection.entries[it] }, Modifier.weight(1f))
+                if (landscapeWindow && !split && hasPreview) {
+                    // At large interface scales, keep the single settings pane tall enough to use.
+                    if (section.hasPlayerPreview) IconButton({ landscape = !landscape }) {
+                        if (landscape) Icon(Icons.Rounded.CropPortrait, "Switch to portrait layout")
+                        else Icon(Icons.Rounded.CropLandscape, "Switch to landscape layout")
+                    }
+                    ExpandPreviewButton(openPreview)
+                }
+            }
+            if (section.hasPlayerPreview && !landscapeWindow) PlayerOrientationTabs(landscape) { landscape = it }
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                if (split) {
+                    Box(Modifier.fillMaxWidth(sideFraction).fillMaxHeight()) {
+                        if (primaryBeside) {
+                            Column(Modifier.fillMaxSize().verticalScroll(primaryScroll)
+                                .padding(start = 16.dp, end = StandardScrollContentEnd, top = 16.dp, bottom = 16.dp)) {
+                                primaryGroup()
+                            }
+                            FastScrollOverlay(primaryScroll)
+                        } else {
+                            SidePreview(section, displayed, track, repository, landscape, { landscape = it }, openPreview, viewport)
+                        }
+                    }
+                    VerticalDivider()
+                }
+                settingsList(primaryBeside)
             }
         }
     }
@@ -406,14 +419,15 @@ fun AppearanceScreen(
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Preview", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (section.hasPlayerPreview && landscapeWindow) Box(Modifier.weight(1f)) {
+                        PlayerOrientationTabs(landscape) { landscape = it }
+                    } else Text("Preview", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton({ previewExpanded = false }) { Text("Done") }
                 }
-                if (section == AppearanceSection.PLAYER || section == AppearanceSection.BACKGROUND)
+                if (section.hasPlayerPreview && !landscapeWindow)
                     PlayerOrientationTabs(landscape) { landscape = it }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (section == AppearanceSection.MINI_PLAYER || section == AppearanceSection.NAVIGATION)
-                        MiniDockPreview(displayed, track, repository)
+                    if (section.hasDockPreview) MiniDockPreview(displayed, track, repository)
                     else OrientationPlayerPreview(displayed, track, repository, landscape)
                 }
             }
@@ -435,7 +449,7 @@ fun AppearanceScreen(
         text = { Text("This removes your separate landscape layout. Future changes to portrait will apply to both orientations.") },
         confirmButton = { TextButton({ appearance(a.copy(landscapePlayer = null)); followPortraitConfirmation = false }) { Text("Use portrait") } },
         dismissButton = { TextButton({ followPortraitConfirmation = false }) { Text("Cancel") } })
-    if (searchOpen) AlertDialog(onDismissRequest = { searchOpen = false }, title = { Text("Find a setting") }, text = {
+    if (searchOpen) AppearanceSearchDialog(landscapeWindow, { searchOpen = false }) { closeButton ->
         // Dialog fields use their own window's focus/input connection. Request after that
         // composition mounts, including a fresh window after activity recreation.
         val searchFocus = remember { FocusRequester() }
@@ -448,45 +462,152 @@ fun AppearanceScreen(
             keyboard?.show()
         }
         Column {
-            OutlinedTextField(searchQuery, { searchQuery = it }, label = { Text("Search appearance") },
-                singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(searchFocus).testTag("Appearance search"),
-                trailingIcon = {
-                    IconButton({
-                        if (searchQuery.isEmpty()) { keyboard?.hide(); searchOpen = false }
-                        else { searchQuery = ""; focusRequest++ }
-                    }) { Icon(Icons.Rounded.Close, if (searchQuery.isEmpty()) "Close appearance search" else "Clear appearance search") }
-                }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {
-                    // Clearing the dialog's last focus target can immediately refocus its
-                    // first editor. Move into the results so Search reliably ends editing.
-                    resultsFocus.requestFocus()
-                    keyboard?.hide()
-                }))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(searchQuery, { searchQuery = it }, label = { Text("Search appearance") },
+                    singleLine = true, modifier = Modifier.weight(1f).focusRequester(searchFocus).testTag("Appearance search"),
+                    trailingIcon = {
+                        IconButton({
+                            if (searchQuery.isEmpty()) { keyboard?.hide(); searchOpen = false }
+                            else { searchQuery = ""; focusRequest++ }
+                        }) { Icon(Icons.Rounded.Close, if (searchQuery.isEmpty()) "Close appearance search" else "Clear appearance search") }
+                    }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        // Clearing the dialog's last focus target can immediately refocus its
+                        // first editor. Move into the results so Search reliably ends editing.
+                        resultsFocus.requestFocus()
+                        keyboard?.hide()
+                    }))
+                closeButton?.invoke()
+            }
             val matches = appearanceSearchEntries.filter { searchQuery.isBlank() ||
                 "${it.label} ${it.section.label} ${it.keywords}".contains(searchQuery.trim(), ignoreCase = true) }
             val searchState = rememberLazyListState()
             LaunchedEffect(searchQuery) { searchState.scrollToItem(0) }
-            Box(Modifier.heightIn(max = 340.dp).padding(top = 12.dp)) {
-            LazyColumn(state = searchState, modifier = Modifier.testTag("Appearance search results")
-                .focusRequester(resultsFocus).focusable(), contentPadding = PaddingValues(end = StandardScrollContentEnd)) {
-                if (matches.isEmpty()) item { Text("No matching settings", Modifier.padding(vertical = 16.dp)) }
-                matches.forEach { entry -> item {
-                    ListItem(headlineContent = { Text(entry.label) }, supportingContent = { Text(entry.section.label) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable {
-                            keyboard?.hide()
-                            section = entry.section; searchOpen = false
-                            scope.launch { scrollStates[entry.section.ordinal].scrollToItem(entry.group) }
-                        })
-                } }
-            }
-            Box(Modifier.matchParentSize()) { FastScrollBar(searchState, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
+            val resultArea = if (landscapeWindow) Modifier.fillMaxSize() else Modifier.heightIn(max = 340.dp)
+            Box(resultArea.padding(top = 12.dp)) {
+                LazyColumn(state = searchState, modifier = Modifier.testTag("Appearance search results")
+                    .focusRequester(resultsFocus).focusable(), contentPadding = PaddingValues(end = StandardScrollContentEnd)) {
+                    if (matches.isEmpty()) item { Text("No matching settings", Modifier.padding(vertical = 16.dp)) }
+                    matches.forEach { entry -> item {
+                        ListItem(headlineContent = { Text(entry.label) }, supportingContent = { Text(entry.section.label) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clickable {
+                                keyboard?.hide()
+                                section = entry.section; searchOpen = false
+                                requestedGroup = entry.group
+                            })
+                    } }
+                }
+                FastScrollOverlay(searchState)
             }
         }
-    }, confirmButton = {
+    }
+}
+
+@Composable
+private fun AppearanceSearchDialog(wide: Boolean, close: () -> Unit,
+    content: @Composable ((@Composable () -> Unit)?) -> Unit) {
+    val closeButton: @Composable () -> Unit = {
         val keyboard = LocalSoftwareKeyboardController.current
-        TextButton({ keyboard?.hide(); searchOpen = false }, Modifier.testTag("Close appearance search")) { Text("Close") }
-    })
+        TextButton({ keyboard?.hide(); close() }, Modifier.testTag("Close appearance search")) { Text("Close") }
+    }
+    if (wide) {
+        Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Box(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    content(closeButton)
+                }
+            }
+        }
+    } else AlertDialog(onDismissRequest = close, title = { Text("Find a setting") },
+        text = { content(null) }, confirmButton = closeButton)
+}
+
+private val AppearanceSection.hasDockPreview get() = this == AppearanceSection.MINI_PLAYER || this == AppearanceSection.NAVIGATION
+private val AppearanceSection.hasPlayerPreview get() = this == AppearanceSection.PLAYER || this == AppearanceSection.BACKGROUND
+
+@Composable
+private fun PortraitAppearancePreview(section: AppearanceSection, settings: AppSettings, track: Track?,
+    repository: LibraryRepository?, landscape: Boolean, short: Boolean, open: () -> Unit) {
+    if (section.hasDockPreview) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
+            Text("${if (section == AppearanceSection.MINI_PLAYER) "Mini-player" else "Navigation"} preview",
+                Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (short) TextButton(open, Modifier.padding(horizontal = 12.dp)) {
+                Icon(Icons.Rounded.OpenInFull, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Open preview")
+            } else Box(Modifier.clearAndSetSemantics { contentDescription = "Mini player preview" }) {
+                MiniDockPreview(settings, track, repository)
+            }
+        }
+    } else if (section.hasPlayerPreview) Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Row(Modifier.fillMaxWidth().height(if (short) 100.dp else 178.dp).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(if (landscape) (if (short) 132.dp else 160.dp) else (if (short) 65.dp else 105.dp)).fillMaxHeight()
+                .clip(RoundedCornerShape(10.dp)).clearAndSetSemantics { contentDescription = "Player preview" },
+                contentAlignment = Alignment.Center) {
+                OrientationPlayerPreview(settings, track, repository, landscape)
+            }
+            Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${if (landscape) "Landscape" else "Portrait"} preview", style = MaterialTheme.typography.titleSmall)
+                if (!landscape) Text(track?.title ?: "Your player", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!short && !landscape) Text("Changes are saved automatically.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(open, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Icon(Icons.Rounded.OpenInFull, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Full screen preview")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandPreviewButton(open: () -> Unit) {
+    IconButton(open) { Icon(Icons.Rounded.OpenInFull, "Full screen preview", Modifier.size(20.dp)) }
+}
+
+@Composable
+private fun SidePreview(section: AppearanceSection, settings: AppSettings, track: Track?,
+    repository: LibraryRepository?, landscape: Boolean, onOrientation: (Boolean) -> Unit, open: () -> Unit, viewport: Constraints) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                if (section.hasPlayerPreview) PlayerOrientationTabs(landscape, onOrientation)
+                else Text(if (section == AppearanceSection.MINI_PLAYER) "Mini-player preview" else "Navigation preview",
+                    modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            ExpandPreviewButton(open)
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clearAndSetSemantics { contentDescription = if (section.hasPlayerPreview) "Player preview" else "Mini player preview" },
+            contentAlignment = Alignment.Center) {
+            if (section.hasPlayerPreview) OrientationPlayerPreview(settings, track, repository, landscape)
+            else DockPreviewViewport(viewport) { MiniDockPreview(settings, track, repository) }
+        }
+    }
+}
+
+/** Measure with the page's actual space before shrinking into the preview. Otherwise
+ * the narrow preview pane could choose a different navigation layout from the app. */
+@Composable
+private fun DockPreviewViewport(viewport: Constraints, content: @Composable () -> Unit) {
+    Box(Modifier.layout { measurable, constraints ->
+        val width = viewport.maxWidth.coerceAtLeast(1)
+        val dock = measurable.measure(viewport.copy(minWidth = width, minHeight = 0))
+        val scale = minOf(constraints.maxWidth.toFloat() / width, constraints.maxHeight.toFloat() / dock.height.coerceAtLeast(1))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            dock.placeWithLayer((constraints.maxWidth - dock.width) / 2, (constraints.maxHeight - dock.height) / 2) {
+                scaleX = scale
+                scaleY = scale
+            }
+        }
+    }) { content() }
 }
 
 internal data class AppearanceSearchEntry(val label: String, val section: AppearanceSection, val group: Int, val keywords: String = "")
@@ -642,9 +763,18 @@ private fun backgroundDescription(id: String): String = when (id) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerOrientationTabs(landscape: Boolean, onChange: (Boolean) -> Unit) {
-    SecondaryTabRow(if (landscape) 1 else 0) {
-        Tab(!landscape, { onChange(false) }, text = { Text("Portrait") })
-        Tab(landscape, { onChange(true) }, text = { Text("Landscape") })
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val icons = maxWidth < 176.dp * LocalDensity.current.fontScale
+        SecondaryTabRow(if (landscape) 1 else 0, containerColor = Color.Transparent) {
+            Tab(!landscape, { onChange(false) }, Modifier.heightIn(min = 48.dp)) {
+                if (icons) Icon(Icons.Rounded.CropPortrait, "Portrait")
+                else Text("Portrait", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            }
+            Tab(landscape, { onChange(true) }, Modifier.heightIn(min = 48.dp)) {
+                if (icons) Icon(Icons.Rounded.CropLandscape, "Landscape")
+                else Text("Landscape", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -695,7 +825,7 @@ private fun AppearancePreview(settings: AppSettings, track: Track?, repository: 
                     technicalInfo = { FormatBadge(track?.format ?: "Audio details") }, modifier = Modifier.weight(1f),
                     appearance = settings.appearance.player, landscapeAppearance = settings.appearance.landscapePlayer, gesturesEnabled = false,
                     waveform = previewWaveform.takeIf { settings.waveformSeekbar })
-                AppDock("Player", settings.appearance.navigation, onNavigate = {})
+                AppDock("Player", settings.appearance.navigation, onNavigate = {}, preview = true)
             }
         }
         if (repository != null) ArtworkPlayerTheme(track, repository,

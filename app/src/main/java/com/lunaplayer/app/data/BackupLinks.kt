@@ -28,6 +28,8 @@ internal class TrackReference(
     private val duration: Long,
     val uri: String?,
 ) {
+    val path get() = filePath(folder, name)
+
     // Tag or cover edits can change the file size without moving the recording.
     private fun fits(track: Track) = libraryFileName(track) == name &&
         (duration <= 0 || track.durationMs <= 0 || kotlin.math.abs(track.durationMs - duration) <= 1000) &&

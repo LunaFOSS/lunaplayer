@@ -26,6 +26,8 @@ The library ViewModel and widget artwork worker each register memory callbacks f
 
 `LunaViewModel` publishes a library snapshot. The screen renders the snapshot with its own selection, presentation and filters. Search is scoped to the current Library or Playlists visit and closes on navigation away. The queue and player consume playback updates separately from the library so position ticks do not rebuild library lists.
 
+`ui/AdaptiveLayout.kt` uses window orientation to choose the page structure and the remaining width and height to fit individual controls. In landscape the library can place two tracks in a row. Each track retains its own item index so playback, alphabet jumps and scroll restoration use the same order. Short alphabet rails draw fewer labels and keep every populated section selectable.
+
 ## Settings and transfer
 
 `LunaTheme` multiplies Android’s density by the interface scale and the system font scale by the independent text scale. Nested appearance previews remove the outer scale before applying the preview settings.
@@ -33,6 +35,8 @@ The library ViewModel and widget artwork worker each register memory callbacks f
 `data/SettingsTransfer.kt` maps stable field IDs to settings and validates changes by decoding and re-encoding them. `data/SettingsBackup.kt` streams these preferences and the selected collections, playback state and layouts in a versioned `lunaplayer.settings` JSON document. Both directions enforce a 128 MiB limit. The reader accepts version 1 preferences and version 2 backups and rejects duplicate keys, unknown fields and invalid values.
 
 `SettingsTransfers` keeps the document in `LunaViewModel` through picker visits and rotation. The activity saves only the selection IDs. `ui/SettingsTransferScreen.kt` compares incoming values with the current snapshot. The same review controls support individual audio presets. Equalizer APO imports preserve unrelated stereo, limiter and ReplayGain settings.
+
+When several listening records, rules or resume positions map to one local item, `data/BackupConflicts.kt` groups the original records for review. Decisions stay with the document in memory. Confirmation rematches the selected sections under the library lock and checks each decision against the current destination and source records before writing.
 
 `data/BackupLinks.kt` matches references for selected songs against the local library. Review and confirmation both resolve tracks so a rescan cannot silently attach data to a reused Android media ID. Only the library supplies playable sources. Imports merge saved collections, keep the highest listening counters, and restore available queue entries paused on the player looper. The launcher assigns widget IDs, so layouts match by type and order. The local log switch transfers independently of any recorded events.
 

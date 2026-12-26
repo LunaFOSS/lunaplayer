@@ -24,9 +24,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lunaplayer.app.LunaViewModel
@@ -101,7 +103,14 @@ internal fun QueueSheet(state: PlaybackState, vm: LunaViewModel, onDismiss: () -
             previousShuffle = state.shuffle
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.fillMaxHeight(.9f),
+    val landscape = isLandscapeWindow()
+    val density = LocalDensity.current
+    val summary = if (filtering) {
+        if (resultsReady) "$displayedCount ${if (displayedCount == 1) "match" else "matches"} in ${state.queue.size} tracks"
+        else "Searching ${state.queue.size} tracks…"
+    } else "${state.queue.size} ${if (state.queue.size == 1) "track" else "tracks"} · $duration"
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.fillMaxHeight(if (landscape) .94f else .9f),
+        sheetMaxWidth = if (landscape) 840.dp else BottomSheetDefaults.SheetMaxWidth,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetGesturesEnabled = false, dragHandle = null) {
         // The search editor lives in the sheet's window, with its own focus owner and IME.
@@ -110,39 +119,21 @@ internal fun QueueSheet(state: PlaybackState, vm: LunaViewModel, onDismiss: () -
         val resultsFocus = remember { FocusRequester() }
         val closeSearch = { searchState.reset(); focus.clearFocus(); keyboard?.hide(); Unit }
         BackHandler(searchState.expanded) { closeSearch() }
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Queue", style = MaterialTheme.typography.titleLarge)
-                    Text(if (filtering) {
-                        if (resultsReady) "$displayedCount ${if (displayedCount == 1) "match" else "matches"} in ${state.queue.size} tracks"
-                        else "Searching ${state.queue.size} tracks…"
-                    } else "${state.queue.size} ${if (state.queue.size == 1) "track" else "tracks"} · $duration",
-                        modifier = Modifier.testTag("Queue result count"), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                ActionIcon(Icons.Rounded.Search, "Search queue", {
-                    if (searchState.expanded) closeSearch() else searchState.open()
-                }, searchState.expanded, enabled = state.queue.isNotEmpty())
-                ActionIcon(Icons.Rounded.MyLocation, "Show current track", {
+        CompositionLocalProvider(LocalDensity provides density) {
+          Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            QueueHeader(landscape, summary, state.shuffle, state.queue.isNotEmpty(), searchState,
+                onCloseSearch = closeSearch,
+                onSearchFinished = {
+                    // Keep focus in the results container so the sheet cannot reopen the IME.
+                    resultsFocus.requestFocus()
+                    keyboard?.hide()
+                },
+                onShowCurrent = {
                     closeSearch()
                     listState.requestScrollToItem(state.index.coerceIn(state.queue.indices))
-                }, enabled = state.queue.isNotEmpty())
-                ActionIcon(Icons.Rounded.Close, "Close queue", onDismiss)
-            }
-            if (searchState.expanded) QueueSearchField(searchState, closeSearch, onSearchFinished = {
-                // A dialog can reselect its editor after clearFocus. Keep focus in the
-                // stable results container while Search hides the keyboard.
-                resultsFocus.requestFocus()
-                keyboard?.hide()
-            })
-            if (!searchState.expanded) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ vm.player.setShuffle(!state.shuffle) }, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-                    Text("Shuffle ${if (state.shuffle) "on" else "off"}")
-                }
-                TextButton({ clearing = true }, enabled = state.queue.isNotEmpty()) { Text("Clear queue") }
-            }
+                },
+                onShuffle = { vm.player.setShuffle(!state.shuffle) },
+                onClear = { clearing = true }, onDismiss = onDismiss)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Box(Modifier.weight(1f).fillMaxWidth().focusRequester(resultsFocus).focusable()) {
               // Do not measure the saved viewport against an empty reconnecting queue.
@@ -201,6 +192,7 @@ internal fun QueueSheet(state: PlaybackState, vm: LunaViewModel, onDismiss: () -
               }
             }
             snackbarHost()
+          }
         }
     }
     optionsIndex?.let { index -> state.queue.getOrNull(index)?.let { track ->
@@ -231,4 +223,68 @@ internal fun QueueSheet(state: PlaybackState, vm: LunaViewModel, onDismiss: () -
             else "All ${state.queue.size} queued tracks will be removed and playback will stop.") },
         confirmButton = { TextButton({ vm.player.clearQueue(); clearing = false; onDismiss() }) { Text("Clear queue") } },
         dismissButton = { TextButton({ clearing = false }) { Text("Cancel") } })
+}
+
+/** Width alone chooses the layout so opening the keyboard never reattaches the editor. */
+@Composable
+internal fun QueueHeader(
+    landscape: Boolean, summary: String, shuffle: Boolean, hasTracks: Boolean, search: QueueSearchState,
+    onCloseSearch: () -> Unit, onSearchFinished: () -> Unit, onShowCurrent: () -> Unit,
+    onShuffle: () -> Unit, onClear: () -> Unit, onDismiss: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val inline = landscape && maxWidth >= 400.dp
+        val inlineSearch = inline && search.expanded
+        val useIcons = maxWidth < 280.dp + 260.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val shuffleLabel = "Shuffle ${if (shuffle) "on" else "off"}"
+        val count: @Composable (Modifier) -> Unit = { modifier ->
+            Text(summary, modifier.testTag("Queue result count"), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, textAlign = if (inlineSearch) TextAlign.Center else null,
+                maxLines = if (inline) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        }
+        val actions: @Composable RowScope.() -> Unit = {
+            if (inline && useIcons) {
+                ActionIcon(Icons.Rounded.Shuffle, shuffleLabel, onShuffle, active = shuffle)
+                ActionIcon(Icons.Rounded.PlaylistRemove, "Clear queue", onClear, enabled = hasTracks)
+            } else {
+                TextButton(onShuffle, modifier = if (inline) Modifier else Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(shuffleLabel)
+                }
+                TextButton(onClear, enabled = hasTracks) { Text("Clear queue") }
+            }
+        }
+        // Reserve the same space as the count changes between searching and results.
+        val countWidth = (maxWidth * .28f).coerceAtMost(200.dp)
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(start = if (inlineSearch) 12.dp else 20.dp, end = 8.dp,
+                top = if (inline) 4.dp else 8.dp, bottom = if (inline) 4.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (inlineSearch) {
+                    QueueSearchField(search, onCloseSearch, onSearchFinished, Modifier.weight(1f))
+                    count(Modifier.width(countWidth).padding(horizontal = 10.dp))
+                } else {
+                    Column(Modifier.weight(1f)) {
+                        Text("Queue", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        count(Modifier)
+                    }
+                    if (inline) {
+                        actions()
+                        VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
+                    }
+                    ActionIcon(Icons.Rounded.Search, "Search queue",
+                        { if (search.expanded) onCloseSearch() else search.open() }, search.expanded, enabled = hasTracks)
+                }
+                ActionIcon(Icons.Rounded.MyLocation, "Show current track", onShowCurrent, enabled = hasTracks)
+                ActionIcon(Icons.Rounded.Close, "Close queue", onDismiss)
+            }
+            if (!inline) {
+                if (search.expanded) QueueSearchField(search, onCloseSearch, onSearchFinished,
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = StandardScrollContentEnd, bottom = 8.dp))
+                else Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+        }
+    }
 }

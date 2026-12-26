@@ -117,10 +117,15 @@ class ListOptionsTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
         assertEquals("The dialog must preserve the outer text scale", 1.5f,
             titleLayouts.single().layoutInput.density.fontScale, .001f)
-        for (section in listOf("Layout", "Track details", "Order", "When a track is tapped", "Add music")) {
+        val preview = compose.onNodeWithTag("List presentation preview").assertIsDisplayed()
+        assertTrue(preview.fetchSemanticsNode().boundsInRoot.right <= content.fetchSemanticsNode().boundsInRoot.left)
+        compose.onNodeWithText("Layout", substring = false).performScrollTo().assertIsDisplayed()
+        preview.performScrollTo()
+        for (section in listOf("Track details", "Order", "When a track is tapped", "Add music")) {
             content.performScrollToNode(hasText(section, substring = false))
             compose.onNodeWithText(section, substring = false).assertIsDisplayed()
             compose.onNodeWithText("Done").assertIsDisplayed()
+            preview.assertIsDisplayed()
         }
         content.performScrollToNode(hasText("Add to queue", substring = false))
         compose.onNodeWithText("Add to queue", substring = false).performClick().assertIsSelected()

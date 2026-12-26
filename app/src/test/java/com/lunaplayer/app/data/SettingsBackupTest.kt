@@ -47,7 +47,7 @@ class SettingsBackupTest {
         var local = settings
         val transfers = SettingsTransfers(context, this,
             snapshot = { BackupSnapshot(local, source.collections, source.playback, source.appearance, source.library) },
-            apply = { document, ids -> local = SettingsTransfer.apply(local, document.settings, ids) })
+            apply = { document, ids, _ -> local = SettingsTransfer.apply(local, document.settings, ids) })
         suspend fun idle() = transfers.state.first { !it.busy }.also { assertNull(it.error) }
         transfers.prepareExport()
         val switch = checkNotNull(idle().review).rows.single { it.id == "logs.recording" }

@@ -82,8 +82,7 @@ internal class BackupDocument private constructor(
     private val appearance: AppearanceBackup?,
     private val references: List<TrackReference>,
 ) {
-    private fun links(current: BackupSnapshot): BackupLinks {
-        val selected = current.rows.mapTo(hashSetOf()) { it.id }
+    private fun links(current: BackupSnapshot, selected: Set<String>): BackupLinks {
         val ids = sequence {
             collections?.let { yieldAll(it.trackIds(selected)) }
             if ("queue" in selected) yieldAll(playback?.queueIds.orEmpty())
@@ -94,8 +93,15 @@ internal class BackupDocument private constructor(
     }
 
     fun review(current: BackupSnapshot): BackupReview {
-        val links = links(current)
-        val linked = collections?.linked(links)
+        val sections = current.rows.mapTo(hashSetOf()) { it.id }
+        val links = links(current, sections)
+        val disputed = mutableListOf<BackupConflictKey>()
+        val linked = collections?.linked(links, sections) { conflict ->
+            disputed += conflict
+            BackupResolution.Skip
+        }
+        val conflicts = collections?.describeConflicts(disputed, current, references).orEmpty()
+        val affected = disputed.mapTo(hashSetOf()) { it.section }
         val rows = buildList {
             fun addSection(items: List<BackupSummary>, matches: (String) -> Boolean) {
                 for (item in items) {
@@ -103,7 +109,14 @@ internal class BackupDocument private constructor(
                     add(original.copy(incoming = item, changed = !matches(item.id)))
                 }
             }
-            linked?.let { addSection(it.summaries) { id -> it.matches(current.collections, id) } }
+            if (linked != null) {
+                // Report file counts for disputed sections. The provisional view excludes
+                // their unresolved records, which must still appear under Changes only.
+                val summaries = linked.summaries.map { item ->
+                    if (item.id in affected) collections.summaries.first { it.id == item.id } else item
+                }
+                addSection(summaries) { id -> id !in affected && linked.matches(current.collections, id) }
+            }
             playback?.available(links)?.let { addSection(it.summaries) { id -> it.matches(current.playback, id, links) } }
             appearance?.let { addSection(it.summaries) { id -> it.matches(current.appearance, id) } }
             addAll(SettingsTransfer.rows(current.settings, settings))
@@ -112,15 +125,22 @@ internal class BackupDocument private constructor(
         val missingQueue = playback?.queueIds?.count { links.track(it) == null } ?: 0
         val skippedLists = (collections?.playlistCount ?: 0) - (linked?.playlistCount ?: 0)
         return BackupReview(rows, settings.versionName, links.missing, missingQueue,
-            playback?.queueIds.orEmpty().size > missingQueue, skippedLists)
+            playback?.queueIds.orEmpty().size > missingQueue, skippedLists, conflicts)
     }
 
     /** Resolve against the current library again at confirmation. Validate every selected
      * section before the first write, including merged store limits and ID collisions. */
     suspend fun apply(context: Context, store: LibraryStore, player: PlayerConnection,
-                      current: BackupSnapshot, selected: Set<String>): PlayerSettings {
-        val links = links(current)
-        val linked = collections?.linked(links)
+                      current: BackupSnapshot, selected: Set<String>,
+                      resolutions: BackupResolutions = emptyMap()): PlayerSettings {
+        val links = links(current, selected)
+        val remaining = resolutions.filterTo(hashMapOf()) { it.key.section in selected }
+        val linked = collections?.linked(links, selected) { key ->
+            remaining.remove(key) ?: throw BackupMatchesChanged()
+        }
+        // A skipped collision may have disappeared while the review was open.
+        // Never turn that choice into an implicit write for its remaining record.
+        if (remaining.isNotEmpty()) throw BackupMatchesChanged()
         val available = playback?.available(links)
         val result = SettingsTransfer.apply(current.settings, settings, settings.values.keys.intersect(selected))
         appearance?.validateMerge(current.appearance, selected)
@@ -194,6 +214,7 @@ internal data class BackupReview(
     val missingQueue: Int = 0,
     val replacesQueue: Boolean = false,
     val skippedPlaylists: Int = 0,
+    val conflicts: List<BackupConflict> = emptyList(),
 )
 
 private const val MAX_BACKUP_BYTES = 128 * 1024 * 1024

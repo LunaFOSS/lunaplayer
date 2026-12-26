@@ -77,7 +77,7 @@ class LunaUiTest {
         compose.onNodeWithText("First track").assertIsDisplayed()
         compose.onNodeWithText("Second track").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back to Albums").performClick()
-        compose.onNodeWithText("Tracks").performScrollTo().performClick()
+        compose.onNodeWithText("Tracks").assertIsDisplayed().performClick().assertIsSelected()
 
         compose.onNodeWithContentDescription("Search library").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("COMPOSER second")
@@ -179,7 +179,7 @@ class LunaUiTest {
         compose.onNodeWithContentDescription("List options").performClick()
         compose.onNodeWithText("Compact list").assertIsSelected()
         compose.onNodeWithText("Done").performClick()
-        compose.onNodeWithText("Tracks").performScrollTo().performClick()
+        compose.onNodeWithText("Tracks").assertIsDisplayed().performClick().assertIsSelected()
         compose.onNodeWithContentDescription("List options").performClick()
         compose.onNodeWithText("List").assertIsSelected()
         compose.onNodeWithText("Done").performClick()
@@ -232,7 +232,7 @@ class LunaUiTest {
         compose.onNodeWithText("Show artwork").assertIsOn()
         compose.onNodeWithText("Custom fields").assertDoesNotExist()
         compose.onNodeWithText("Done").performClick()
-        compose.onNodeWithText("Tracks").performScrollTo().performClick()
+        compose.onNodeWithText("Tracks").assertIsDisplayed().performClick().assertIsSelected()
         compose.waitUntil(15_000) {
             val saved = LibraryStore(context).settings.libraryPresentationFor("Tracks")
             !saved.showArtwork && !saved.showFormat &&

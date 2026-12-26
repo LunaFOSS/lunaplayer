@@ -112,26 +112,37 @@ fun SettingsScreen(
     BackHandler(active && (page != null || query.isNotEmpty())) {
         if (page != null) page = null else { query = ""; focus.clearFocus() }
     }
+    val landscape = isLandscapeWindow()
+    val searchField: @Composable (Modifier) -> Unit = { field ->
+        OutlinedTextField(query, { query = it }, field, singleLine = true,
+            label = { Text("Search settings", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = if (query.isEmpty()) null else {
+                { IconButton({ query = ""; focus.clearFocus() }) {
+                    Icon(Icons.Outlined.Close, "Clear settings search")
+                } }
+            })
+    }
     Column(modifier.fillMaxSize()) {
         PageHeader(page?.title ?: "Settings", onBack = if (page == null) null else ({ page = null }),
-            backDescription = "Back to settings", parentTitle = page?.let { "Settings" })
+            backDescription = "Back to settings", parentTitle = page?.let { "Settings" }) {
+            if (landscape && page == null) searchField(Modifier.fillMaxWidth(.6f).padding(end = 12.dp, bottom = 6.dp))
+        }
         pages.SaveableStateProvider(page?.name ?: "index") {
             val scroll = rememberScrollState()
-            Box(Modifier.weight(1f)) {
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val paired = canPairSettings(maxWidth)
                 Column(Modifier.fillMaxSize().verticalScroll(scroll, overscrollEffect = null)
                     .padding(start = 20.dp, end = StandardScrollContentEnd, bottom = 24.dp).testTag("Settings content")) {
                     when (page) {
                         null -> {
-                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                                singleLine = true, label = { Text("Search settings") },
-                                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                                trailingIcon = { if (query.isNotEmpty()) IconButton({ query = ""; focus.clearFocus() }) { Icon(Icons.Outlined.Close, "Clear settings search") } })
+                            if (!landscape) searchField(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp))
                             if (query.isBlank()) {
-                                SettingsAction(Icons.Outlined.Palette, "Appearance", onAppearance,
-                                    "Player, mini player, backgrounds, navigation and text")
-                                SettingsPage.entries.forEach { category ->
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
-                                    SettingsAction(category.icon, category.title, {
+                                SettingsRows(listOf(null) + SettingsPage.entries, paired) { category ->
+                                    if (category == null) {
+                                        SettingsAction(Icons.Outlined.Palette, "Appearance", onAppearance,
+                                            "Player, mini player, backgrounds, navigation and text")
+                                    } else SettingsAction(category.icon, category.title, {
                                         when (category) {
                                             SettingsPage.LOGGING -> open("Diagnostics")
                                             SettingsPage.TRANSFER -> open("Transfer")
@@ -149,13 +160,12 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                                 if (matches.isEmpty()) Text("Try a setting name, such as artwork, restart, Bluetooth or scanning.",
                                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                matches.forEach { item ->
+                                SettingsRows(matches, paired) { item ->
                                     SettingsAction(Icons.Outlined.Tune, item.title, { open(item.destination) }, item.path)
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                                 }
                             }
                         }
-                        SettingsPage.SOUND -> {
+                        SettingsPage.SOUND -> SettingsSections(paired, first = {
                             SettingsHeading("Adjust your sound")
                             soundSettingsItems.take(3).forEach { item -> SettingsAction(Icons.Outlined.Equalizer, item.title,
                                 { open(item.destination) }, when (item.destination) {
@@ -163,15 +173,17 @@ fun SettingsScreen(
                                     "Sound/Tone" -> "Bass, treble, balance and channel controls"
                                     else -> "Preamp, loudness normalization and limiting"
                                 }) }
+                        }) {
                             SettingsHeading("Playback and devices")
                             SettingsAction(Icons.Outlined.PlayCircle, "Playback behavior", { open("Sound/Playback") }, "Restart, crossfade, speed, sleep and looping")
                             SettingsAction(Icons.Outlined.Headphones, "Output & devices", { open("Sound/Output") }, "Audio format, interruptions and connection behavior")
                         }
-                        SettingsPage.LIBRARY -> {
+                        SettingsPage.LIBRARY -> SettingsSections(paired, first = {
                             SettingsHeading("Audio sources")
                             SettingsAction(Icons.Outlined.FolderOff, "Scan folders and exclusions", onScanRules, "Choose which folders and filenames are included")
                             SettingsAction(Icons.Outlined.Refresh, "Scan device", onRescan, "Refresh audio files available on this device")
                             SettingsAction(Icons.Outlined.FolderOpen, "Open audio files", onImport, "Choose individual files through Android")
+                        }) {
                             SettingsHeading("Scan filter")
                             var minDuration by remember(settings.minimumDurationSeconds) { mutableFloatStateOf(settings.minimumDurationSeconds.toFloat()) }
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -189,16 +201,18 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             SettingsAction(Icons.AutoMirrored.Outlined.ViewList, "Library appearance", { open("Appearance/LIBRARY/0") }, "Categories and alphabet scrollbar")
                         }
-                        SettingsPage.RULES -> {
+                        SettingsPage.RULES -> SettingsSections(paired, first = {
                             SettingsHeading("Track and folder overrides")
                             SettingsAction(Icons.Outlined.Podcasts, "Podcast mode", { managedFeature = PlaybackRuleFeature.Podcast }, "Resume selected tracks or folders from their last position")
                             SettingsAction(Icons.Outlined.Shuffle, "Shuffle exclusions", { managedFeature = PlaybackRuleFeature.ExcludeShuffle }, "Keep selected tracks out of shuffled playback")
+                        }) {
                             SettingsHeading("Saved progress")
                             SettingsAction(Icons.Outlined.History, "Remembered positions (${rules.positions.size})", { showPositions = true }, "Review or reset individual saved positions")
                         }
-                        SettingsPage.WIDGETS -> {
+                        SettingsPage.WIDGETS -> SettingsSections(paired, first = {
                             SettingsHeading("Customize")
                             SettingsAction(Icons.Outlined.Tune, "Customize widgets", onCustomizeWidgets, "Preview artwork, colors, spacing and button placement")
+                        }) {
                             SettingsHeading("Add to your home screen")
                             SettingsAction(Icons.Outlined.Widgets, "Add compact widget", onAddCompactWidget, "A small playback bar")
                             SettingsAction(Icons.Outlined.Album, "Add artwork widget", onAddArtworkWidget, "A larger artwork-focused player")
@@ -219,8 +233,31 @@ fun SettingsScreen(
 }
 
 @Composable
+internal fun SettingsSections(paired: Boolean, first: @Composable () -> Unit, second: @Composable () -> Unit) {
+    if (paired) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            Column(Modifier.weight(1f)) { first() }
+            Column(Modifier.weight(1f)) { second() }
+        }
+    } else {
+        first()
+        second()
+    }
+}
+
+@Composable
+private fun <T> SettingsRows(items: List<T>, paired: Boolean, content: @Composable (T) -> Unit) {
+    items.chunked(if (paired) 2 else 1).forEachIndexed { index, row ->
+        if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+        SettingsSections(paired, first = { content(row.first()) }) {
+            if (row.size == 2) content(row[1])
+        }
+    }
+}
+
+@Composable
 private fun SettingsHeading(title: String) {
-    Text(title, Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 6.dp).semantics { heading() },
+    Text(title, Modifier.fillMaxWidth().padding(top = if (isLandscapeWindow()) 10.dp else 24.dp, bottom = 6.dp).semantics { heading() },
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
 }
 
@@ -303,13 +340,14 @@ private fun ResumePositionsManager(state: PlaybackRulesState, onReset: (String?)
 
 @Composable
 internal fun SettingsAction(icon: ImageVector, title: String, onClick: () -> Unit, subtitle: String? = null) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    val landscape = isLandscapeWindow()
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = if (landscape) 10.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = .1f)) {
             Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                 Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
             }
         }
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Column(Modifier.weight(1f).padding(horizontal = if (landscape) 10.dp else 14.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }

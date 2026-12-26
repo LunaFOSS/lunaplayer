@@ -6,6 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -15,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +40,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+// Only one bounded profile is retained while its review, export or edit dialog is open.
+private val focusedProfileSaver = listSaver<AppearanceProfile?, String>(
+    save = { it?.let { profile -> listOf(profile.id, profile.name, profile.sectionsJson) }.orEmpty() },
+    restore = { if (it.isEmpty()) null else AppearanceProfile(it[0], it[1], it[2]) },
+)
+
 @Composable
 internal fun AppearanceProfiles(
     settings: AppSettings,
@@ -53,11 +62,11 @@ internal fun AppearanceProfiles(
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var saveOpen by rememberSaveable { mutableStateOf(false) }
-    var rename by remember { mutableStateOf<AppearanceProfile?>(null) }
-    var delete by remember { mutableStateOf<AppearanceProfile?>(null) }
-    var review by remember { mutableStateOf<AppearanceProfile?>(null) }
-    var imported by remember { mutableStateOf(false) }
-    var export by remember { mutableStateOf<AppearanceProfile?>(null) }
+    var rename by rememberSaveable(stateSaver = focusedProfileSaver) { mutableStateOf<AppearanceProfile?>(null) }
+    var delete by rememberSaveable(stateSaver = focusedProfileSaver) { mutableStateOf<AppearanceProfile?>(null) }
+    var review by rememberSaveable(stateSaver = focusedProfileSaver) { mutableStateOf<AppearanceProfile?>(null) }
+    var imported by rememberSaveable { mutableStateOf(false) }
+    var export by rememberSaveable(stateSaver = focusedProfileSaver) { mutableStateOf<AppearanceProfile?>(null) }
     var exportText by rememberSaveable { mutableStateOf("") }
     fun operation(work: suspend () -> Unit) {
         busy = true; error = null; notice = null
@@ -93,12 +102,14 @@ internal fun AppearanceProfiles(
         }
     }
     ProfilePage("Appearance profiles", onDismiss) {
-        Column(Modifier.fillMaxSize()) {
+        val scroll = rememberLazyListState()
+        ProfilePanels(actionsFirst = true, actions = { beside ->
             Column(Modifier.padding(horizontal = 16.dp)) {
                 Text("Save a visual setup, try another, and bring selected sections to another device.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = if (beside) 1 else 2) {
                     FilledTonalButton({ saveOpen = true }, enabled = !busy && profiles.size < AppearanceProfileStore.MAX_PROFILES,
                         modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save current") }
                     OutlinedButton({ importer.launch(ImportFile.Settings) },
@@ -110,8 +121,8 @@ internal fun AppearanceProfiles(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp)) }
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 8.dp)) }
             }
-            val scroll = rememberLazyListState()
-            Box(Modifier.weight(1f)) {
+        }) {
+            Box(Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize().testTag("Appearance profiles list"), state = scroll,
                     contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (profiles.isEmpty() && !busy) item {
@@ -175,7 +186,8 @@ internal fun AppearanceProfiles(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProfilePage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+private fun ProfilePage(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable () -> Unit) {
     // These are full-screen pages: own the system-bar regions as well as the content.
     // Scaffold applies the safe insets and the dialog sets its own icon contrast,
     // including when returning from Android's document picker.
@@ -198,9 +210,47 @@ private fun ProfilePage(title: String, onBack: () -> Unit, content: @Composable 
         }
         BackHandler(onBack = onBack)
         Surface(Modifier.fillMaxSize()) {
-            Scaffold(topBar = { TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = {
-                IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            }) }) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { content() } }
+            Scaffold(topBar = {
+                if (isLandscapeWindow()) PageHeader(title, onBack = onBack, actions = actions,
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)))
+                else TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = {
+                    IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                }, actions = actions)
+            }) { padding -> Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { content() } }
+        }
+    }
+}
+
+/** Short windows keep profile actions available alongside the full-height list. */
+@Composable
+private fun ProfilePanels(actionsFirst: Boolean, actions: @Composable (Boolean) -> Unit, list: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val beside = isLandscapeWindow() && maxWidth >= 420.dp
+        val actionHeight = maxHeight / 2
+        if (beside) {
+            Row(Modifier.fillMaxSize()) {
+                val actionsScroll = rememberScrollState()
+                Box(Modifier.fillMaxWidth(.4f).fillMaxHeight()) {
+                    Column(Modifier.fillMaxSize().verticalScroll(actionsScroll).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.Center) { actions(true) }
+                    FastScrollOverlay(actionsScroll)
+                }
+                VerticalDivider()
+                Box(Modifier.weight(1f).fillMaxHeight().padding(top = 12.dp)) { list() }
+            }
+        } else Column(Modifier.fillMaxSize()) {
+            val controls: @Composable () -> Unit = {
+                if (actionHeight < 180.dp) {
+                    val scroll = rememberScrollState()
+                    Box(Modifier.heightIn(max = actionHeight)) {
+                        Column(Modifier.verticalScroll(scroll)) { actions(false) }
+                        FastScrollOverlay(scroll)
+                    }
+                } else actions(false)
+            }
+            if (actionsFirst) controls()
+            Box(Modifier.weight(1f)) { list() }
+            if (!actionsFirst) controls()
         }
     }
 }
@@ -210,19 +260,31 @@ internal fun ProfileReview(profile: AppearanceProfile, settings: AppSettings, im
     onDismiss: () -> Unit, playerPreview: @Composable (AppSettings) -> Unit, miniPreview: @Composable (AppSettings) -> Unit,
     error: String? = null,
     onApply: (Set<AppearanceProfileSection>, Boolean) -> Unit) {
-    var selected by remember(profile.id) { mutableStateOf(profile.sections) }
-    var saveCopy by remember { mutableStateOf(false) }
-    var preview by remember { mutableStateOf<String?>(null) }
-    var landscapePreview by remember { mutableStateOf(false) }
+    var selected by rememberSaveable(profile.id) { mutableStateOf(profile.sections) }
+    var saveCopy by rememberSaveable { mutableStateOf(false) }
+    var preview by rememberSaveable { mutableStateOf<String?>(null) }
+    val landscape = isLandscapeWindow()
+    var landscapePreview by rememberSaveable { mutableStateOf(landscape) }
     val result = remember(profile, settings, selected) { AppearanceProfileCodec.apply(profile, settings, selected) }
     val offered = remember(profile, settings) { AppearanceProfileCodec.apply(profile, settings, profile.sections) }
     val density = LocalDensity.current
     val parent = LocalAppearance.current
     val baseDensity = Density(density.density / parent.uiScale, density.fontScale / parent.textScale)
     ProfilePage(if (imported) "Review imported appearance" else "Review appearance profile", onDismiss) {
-        Column(Modifier.fillMaxSize()) {
-            val scroll = rememberLazyListState()
-            Box(Modifier.weight(1f)) {
+        val scroll = rememberLazyListState()
+        ProfilePanels(actionsFirst = false, actions = { beside ->
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = if (beside) 1 else 2) {
+                    TextButton({ preview = "player" }, if (beside) Modifier.fillMaxWidth() else Modifier) { Text("Preview player") }
+                    TextButton({ preview = "mini" }, if (beside) Modifier.fillMaxWidth() else Modifier) { Text("Preview mini player") }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+                FilledTonalButton({ onApply(selected, saveCopy) }, enabled = selected.isNotEmpty() && !busy,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) { Text("Apply selected sections") }
+            }
+        }) {
+            Box(Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize().testTag("Appearance profile sections"), state = scroll,
                     contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
@@ -242,15 +304,6 @@ internal fun ProfileReview(profile: AppearanceProfile, settings: AppSettings, im
                 }
                 FastScrollBar(scroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ preview = "player" }) { Text("Preview player") }
-                    TextButton({ preview = "mini" }) { Text("Preview mini player") }
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-                FilledTonalButton({ onApply(selected, saveCopy) }, enabled = selected.isNotEmpty() && !busy,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) { Text("Apply selected sections") }
-            }
         }
     }
     preview?.let { kind -> ProfilePage(if (kind == "player") "Player preview" else "Mini player preview", { preview = null }) {
@@ -265,21 +318,33 @@ internal fun ProfileReview(profile: AppearanceProfile, settings: AppSettings, im
     } }
 }
 
+/** Keep the confirmation above the keyboard and leave room for sections even with a long profile name. */
+@Composable
+private fun ProfileForm(title: String, onDismiss: () -> Unit, confirm: String, enabled: Boolean, onConfirm: () -> Unit,
+    content: @Composable () -> Unit) {
+    val action: @Composable () -> Unit = { TextButton(onConfirm, enabled = enabled) { Text(confirm) } }
+    if (isLandscapeWindow()) {
+        ProfilePage(title, onDismiss, actions = { action() }) {
+            Box(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) { content() }
+        }
+    } else AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = content, confirmButton = action,
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
 @Composable
 private fun ProfileExport(profile: AppearanceProfile, onDismiss: () -> Unit, onExport: (Set<AppearanceProfileSection>) -> Unit) {
-    var selected by remember(profile.id) { mutableStateOf(profile.sections) }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Export ${profile.name}") }, text = {
+    var selected by rememberSaveable(profile.id) { mutableStateOf(profile.sections) }
+    ProfileForm("Export ${profile.name}", onDismiss, "Choose file", selected.isNotEmpty(), { onExport(selected) }) {
         val scroll = rememberLazyListState()
-        Box(Modifier.heightIn(max = 360.dp)) {
+        Box(if (isLandscapeWindow()) Modifier.fillMaxSize() else Modifier.heightIn(max = 360.dp)) {
             LazyColumn(state = scroll, contentPadding = PaddingValues(end = StandardScrollContentEnd)) {
                 items(profile.sections.toList(), key = { it.key }) { section ->
                     ProfileSectionRow(section.label, null, section in selected) { selected = if (it) selected + section else selected - section }
                 }
             }
-            FastScrollBar(scroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            FastScrollOverlay(scroll)
         }
-    }, confirmButton = { TextButton({ onExport(selected) }, enabled = selected.isNotEmpty()) { Text("Choose file") } },
-        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+    }
 }
 
 @Composable
@@ -300,11 +365,12 @@ private fun ProfileSectionRow(label: String, summary: String?, checked: Boolean,
 private fun ProfileNameDialog(title: String, initial: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var value by rememberSaveable { mutableStateOf(initial) }
     val valid = runCatching { AppearanceProfileCodec.validName(value) }.isSuccess
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
-        OutlinedTextField(value, { value = it.take(80) }, label = { Text("Profile name") }, singleLine = true,
-            supportingText = { Text("${value.length} / 80") }, modifier = Modifier.fillMaxWidth())
-    }, confirmButton = { TextButton({ onConfirm(value.trim()) }, enabled = valid) { Text(confirm) } },
-        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+    ProfileForm(title, onDismiss, confirm, valid, { onConfirm(value.trim()) }) {
+        Box(Modifier.verticalScroll(rememberScrollState())) {
+            OutlinedTextField(value, { value = it.take(80) }, label = { Text("Profile name") }, singleLine = true,
+                supportingText = { Text("${value.length} / 80") }, modifier = Modifier.fillMaxWidth())
+        }
+    }
 }
 
 private fun profileSummary(section: AppearanceProfileSection, settings: AppSettings): String {

@@ -11,22 +11,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,26 +38,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lunaplayer.app.data.*
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun InfoSheet(track: Track, repository: LibraryRepository, onSaved: (Track) -> Unit = {},
@@ -162,7 +168,8 @@ fun InfoSheet(track: Track, repository: LibraryRepository, onSaved: (Track) -> U
             putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(current.uri))
         })
     }
-    TrackInformationSheet(current, details, failure, { Art(current, repository, it, maxSizePx = 160) },
+    val coverResolution = if (isLandscapeWindow()) 480 else 160
+    TrackInformationSheet(current, details, failure, { Art(current, repository, it, maxSizePx = coverResolution) },
         { if (!busy) onDismiss() }, snapshot, tagFailure, writeFailure, busy, recovery,
         onEdit = if (current.isPlaybackOnly) null else ({ editing = true; fieldEditing = null; writeFailure = null; permission = null }),
         onEditArtwork = if (current.isPlaybackOnly) null else ({ artworkEditing = true; selectedCover = null; writeFailure = null; permission = null }),
@@ -212,131 +219,186 @@ internal fun TrackInformationSheet(
     }
     fun toggle(key: String) { expanded = if (key in expanded) expanded - key else expanded + key }
 
-    FullScreenInformationDialog(onDismiss) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Track information", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                IconButton(onDismiss, enabled = !busy) { Icon(Icons.Rounded.Close, "Close track information") }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            val scroll = rememberLazyListState()
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(Modifier.fillMaxSize().testTag("track-details-list"), state = scroll,
-                    contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd, top = 16.dp, bottom = 20.dp), overscrollEffect = null) {
-                    item(key = "track-heading") {
-                        Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Box {
-                                    artwork(Modifier.size(80.dp))
-                                    if (onEditArtwork != null) FilledTonalIconButton(onEditArtwork,
-                                        enabled = tags != null && !busy && !recovery,
-                                        modifier = Modifier.size(48.dp).align(Alignment.BottomEnd)) {
-                                        Icon(Icons.Rounded.AddPhotoAlternate, "Edit album art", Modifier.size(22.dp))
-                                    }
-                                }
-                                Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(properties.firstOrNull { it.first == "Title" }?.second ?: MetadataText.display(track.title),
-                                        style = MaterialTheme.typography.titleLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    Text(properties.firstOrNull { it.first == "Artist" }?.second ?: MetadataText.display(track.artist),
-                                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(listOfNotNull(track.format, track.durationMs.takeIf { it > 0 }?.let(::formatDuration)).joinToString(" · "),
-                                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (share != null) TextButton({ share(track) }, enabled = !busy) {
-                                    Icon(Icons.Rounded.Share, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Share audio file")
-                                }
-                                if (onEdit != null) OutlinedButton(onEdit, enabled = tags?.canEdit == true && !busy && !recovery) {
-                                    Icon(Icons.Rounded.Edit, "Edit tags", Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Edit tags")
-                                }
-                                TextButton({
-                                    val text = buildList {
-                                        tags?.fields?.forEach { field -> field.values.forEach { add("${field.key}: $it") } }
-                                        properties.forEach { add("${it.first}: ${it.second}") }
-                                        listeningFields.forEach { add("${it.first}: ${it.second}") }
-                                    }.joinToString("\n")
-                                    clipboard.setText(AnnotatedString(text)); copied = true
-                                }, enabled = details != null || tags != null) {
-                                    Icon(Icons.Rounded.ContentCopy, "Copy track information", Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(if (copied) "Copied" else "Copy info")
-                                }
-                            }
-                        }
-                    }
-                    if (recovery) item(key = "recovery") {
-                        InformationNotice("An interrupted tag edit has a recovery copy of the original audio.") {
-                            TextButton({ onRestore?.invoke() }, enabled = !busy) { Text("Restore original") }
-                        }
-                    }
-                    if (writeFailure != null) item(key = "write-error") {
-                        InformationNotice(writeFailure) {
-                            if (onGrantDocument != null) TextButton(onGrantDocument) { Text("Grant write access") }
-                        }
-                    }
-                    if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp)) }
-                    sections.forEach { section ->
-                        item(key = "section:${section.id}") {
-                            InformationSectionHeading(section.title, section.subtitle, section.icon,
-                                section.fields.size, section.id in expanded, Modifier.testTag("info-section-${section.id}")) { toggle(section.id) }
-                        }
-                        if (section.id in expanded) itemsIndexed(section.fields, key = { _, field -> "property:${field.first}" }, contentType = { _, _ -> "field" }) { index, (label, value) ->
-                            InformationField(label, value, last = index == section.fields.lastIndex,
-                                modifier = Modifier.testTag("info-value-$label"))
-                        }
-                    }
-                    item(key = "listening-heading") {
-                        InformationSectionHeading("Listening history", "${listening.playCount} plays · ${formatDuration(listening.listenedMs)} listened",
-                            Icons.Rounded.History, null, "listening" in expanded, Modifier.testTag("info-section-listening")) { toggle("listening") }
-                    }
-                    if ("listening" in expanded) itemsIndexed(listeningFields, key = { _, field -> "listening:${field.first}" }, contentType = { _, _ -> "field" }) { index, (label, value) ->
-                        InformationField(label, value, last = index == listeningFields.lastIndex)
-                    }
-                    item(key = "embedded-heading") {
-                        InformationSectionHeading("Embedded tags", tags?.format ?: "Original fields stored in the file", Icons.Rounded.Tag,
-                            tags?.fields?.size, "embedded" in expanded, Modifier.testTag("info-section-embedded")) { toggle("embedded") }
-                    }
-                    if ("embedded" in expanded) {
-                        when {
-                            tags != null -> {
-                                item(key = "raw-explanation") {
-                                    InformationPanelEnd(last = tags.fields.isEmpty()) {
-                                        Text(if (tags.fields.isEmpty()) "No embedded fields" else if (tags.canEdit)
-                                            "Original field names and values. Use a pencil to edit one field."
-                                        else "Original field names and values. This format is read-only.",
-                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                itemsIndexed(tags.fields, key = { _, field -> "raw:${field.key}" }, contentType = { _, _ -> "raw-field" }) { index, field ->
-                                    InformationField(field.label, field.values.joinToString("\n"), last = index == tags.fields.lastIndex,
-                                        fieldKey = field.key.takeUnless { it == field.label }, stacked = true,
-                                        onEdit = if (field.editable && tags.canEdit && onEditField != null) ({ onEditField(field) }) else null,
-                                        editDescription = "Edit ${field.key}", editEnabled = !busy && !recovery)
-                                }
-                            }
-                            tagFailure != null -> item(key = "tag-error") {
-                                InformationPanelEnd { Text(tagFailure, style = MaterialTheme.typography.bodySmall) }
-                            }
-                            else -> item(key = "tags-loading") {
-                                InformationPanelEnd { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                            }
-                        }
-                    }
-                    when {
-                        failure != null -> item(key = "error") { InformationNotice(failure) {} }
-                        details == null -> item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp)) }
-                    }
-                }
-                FastScrollOverlay(scroll)
+    val title = properties.firstOrNull { it.first == "Title" }?.second ?: MetadataText.display(track.title)
+    val artist = properties.firstOrNull { it.first == "Artist" }?.second ?: MetadataText.display(track.artist)
+    val format = listOfNotNull(track.format, track.durationMs.takeIf { it > 0 }?.let(::formatDuration)).joinToString(" · ")
+    val cover: @Composable (Dp) -> Unit = { size ->
+        Box {
+            artwork(Modifier.size(size))
+            if (onEditArtwork != null) FilledTonalIconButton(onEditArtwork,
+                enabled = tags != null && !busy && !recovery,
+                modifier = Modifier.size(48.dp).align(Alignment.BottomEnd)) {
+                Icon(Icons.Rounded.AddPhotoAlternate, "Edit album art", Modifier.size(22.dp))
             }
         }
+    }
+    val actions: @Composable (Boolean) -> Unit = { iconOnly ->
+        if (share != null) InformationAction("Share audio file", Icons.Rounded.Share, !busy, iconOnly) { share(track) }
+        if (onEdit != null) InformationAction("Edit tags", Icons.Rounded.Edit, tags?.canEdit == true && !busy && !recovery,
+            iconOnly, description = "Edit tags", outlined = true, onClick = onEdit)
+        InformationAction(if (copied) "Copied" else "Copy info", if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+            details != null || tags != null, iconOnly, description = "Copy track information") {
+            val text = buildList {
+                tags?.fields?.forEach { field -> field.values.forEach { add("${field.key}: $it") } }
+                properties.forEach { add("${it.first}: ${it.second}") }
+                listeningFields.forEach { add("${it.first}: ${it.second}") }
+            }.joinToString("\n")
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        }
+    }
+
+    fun LazyListScope.metadataRows() {
+        if (recovery) item(key = "recovery") {
+            InformationNotice("An interrupted tag edit has a recovery copy of the original audio.") {
+                TextButton({ onRestore?.invoke() }, enabled = !busy) { Text("Restore original") }
+            }
+        }
+        if (writeFailure != null) item(key = "write-error") {
+            InformationNotice(writeFailure) {
+                if (onGrantDocument != null) TextButton(onGrantDocument) { Text("Grant write access") }
+            }
+        }
+        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp)) }
+        sections.forEach { section ->
+            item(key = "section:${section.id}") {
+                InformationSectionHeading(section.title, section.subtitle, section.icon,
+                    section.fields.size, section.id in expanded, Modifier.testTag("info-section-${section.id}")) { toggle(section.id) }
+            }
+            if (section.id in expanded) itemsIndexed(section.fields, key = { _, field -> "property:${field.first}" }, contentType = { _, _ -> "field" }) { index, (label, value) ->
+                InformationField(label, value, last = index == section.fields.lastIndex,
+                    modifier = Modifier.testTag("info-value-$label"))
+            }
+        }
+        item(key = "listening-heading") {
+            InformationSectionHeading("Listening history", "${listening.playCount} plays · ${formatDuration(listening.listenedMs)} listened",
+                Icons.Rounded.History, null, "listening" in expanded, Modifier.testTag("info-section-listening")) { toggle("listening") }
+        }
+        if ("listening" in expanded) itemsIndexed(listeningFields, key = { _, field -> "listening:${field.first}" }, contentType = { _, _ -> "field" }) { index, (label, value) ->
+            InformationField(label, value, last = index == listeningFields.lastIndex)
+        }
+        item(key = "embedded-heading") {
+            InformationSectionHeading("Embedded tags", tags?.format ?: "Original fields stored in the file", Icons.Rounded.Tag,
+                tags?.fields?.size, "embedded" in expanded, Modifier.testTag("info-section-embedded")) { toggle("embedded") }
+        }
+        if ("embedded" in expanded) {
+            when {
+                tags != null -> {
+                    item(key = "raw-explanation") {
+                        InformationPanelEnd(last = tags.fields.isEmpty()) {
+                            Text(if (tags.fields.isEmpty()) "No embedded fields" else if (tags.canEdit)
+                                "Original field names and values. Use a pencil to edit one field."
+                            else "Original field names and values. This format is read-only.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    itemsIndexed(tags.fields, key = { _, field -> "raw:${field.key}" }, contentType = { _, _ -> "raw-field" }) { index, field ->
+                        InformationField(field.label, field.values.joinToString("\n"), last = index == tags.fields.lastIndex,
+                            fieldKey = field.key.takeUnless { it == field.label }, stacked = true,
+                            onEdit = if (field.editable && tags.canEdit && onEditField != null) ({ onEditField(field) }) else null,
+                            editDescription = "Edit ${field.key}", editEnabled = !busy && !recovery)
+                    }
+                }
+                tagFailure != null -> item(key = "tag-error") {
+                    InformationPanelEnd { Text(tagFailure, style = MaterialTheme.typography.bodySmall) }
+                }
+                else -> item(key = "tags-loading") {
+                    InformationPanelEnd { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                }
+            }
+        }
+        when {
+            failure != null -> item(key = "error") { InformationNotice(failure) {} }
+            details == null -> item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp)) }
+        }
+    }
+
+    FullScreenInformationDialog(onDismiss) {
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            val split = maxWidth > maxHeight && maxWidth >= 560.dp
+            val iconOnly = maxWidth < 672.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val coverPaneWidth = (maxWidth * .35f).coerceIn(204.dp, 360.dp)
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp)
+                    .padding(vertical = if (split) 2.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Track information", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
+                        maxLines = if (split) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                    if (split) actions(iconOnly)
+                    IconButton(onDismiss, enabled = !busy) { Icon(Icons.Rounded.Close, "Close track information") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val scroll = rememberLazyListState()
+                Row(Modifier.fillMaxWidth().weight(1f)) {
+                    if (split) {
+                        InformationCoverPane(title, artist, format, cover, Modifier.width(coverPaneWidth).fillMaxHeight())
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        LazyColumn(Modifier.fillMaxSize().testTag("track-details-list"), state = scroll,
+                            contentPadding = PaddingValues(start = 16.dp, end = StandardScrollContentEnd,
+                                top = if (split) 0.dp else 16.dp, bottom = 20.dp), overscrollEffect = null) {
+                            if (!split) item(key = "track-heading") {
+                                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        cover(80.dp)
+                                        InformationSummary(title, artist, format, Modifier.weight(1f).padding(start = 16.dp))
+                                    }
+                                    FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions(false) }
+                                }
+                            }
+                            metadataRows()
+                        }
+                        FastScrollOverlay(scroll)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InformationAction(label: String, icon: ImageVector, enabled: Boolean, iconOnly: Boolean,
+    description: String? = null, outlined: Boolean = false, onClick: () -> Unit) {
+    if (iconOnly) {
+        IconButton(onClick, enabled = enabled) { Icon(icon, description ?: label) }
+        return
+    }
+    val content: @Composable RowScope.() -> Unit = {
+        Icon(icon, description, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label)
+    }
+    if (outlined) OutlinedButton(onClick, enabled = enabled, content = content)
+    else TextButton(onClick, enabled = enabled, content = content)
+}
+
+@Composable
+private fun InformationCoverPane(
+    title: String, artist: String, format: String, cover: @Composable (Dp) -> Unit, modifier: Modifier,
+) {
+    val scroll = rememberScrollState()
+    BoxWithConstraints(modifier) {
+        val size = minOf(maxWidth - 40.dp, (maxHeight * .52f).coerceIn(88.dp, 256.dp))
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            cover(size)
+            InformationSummary(title, artist, format, Modifier.fillMaxWidth(), centered = true)
+        }
+        FastScrollOverlay(scroll)
+    }
+}
+
+@Composable
+private fun InformationSummary(title: String, artist: String, format: String, modifier: Modifier, centered: Boolean = false) {
+    val align = if (centered) TextAlign.Center else TextAlign.Start
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge,
+            textAlign = align, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(artist, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, textAlign = align,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(format, Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelMedium, textAlign = align,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -432,7 +494,7 @@ private fun InformationNotice(message: String, action: @Composable () -> Unit) {
     }
 }
 
-/** An opaque window covers app navigation and has exactly one scrolling content viewport. */
+/** This opaque window covers app navigation, including the mini-player. */
 @Composable
 internal fun FullScreenInformationDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     // A dialog creates a separate Compose view with the device density. Carry Luna's

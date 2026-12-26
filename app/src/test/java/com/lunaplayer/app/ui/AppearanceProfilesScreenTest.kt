@@ -70,7 +70,9 @@ class AppearanceProfilesScreenTest {
         } }
         compose.onNodeWithTag("Appearance profile sections").performScrollToNode(hasText("Interface", substring = false))
         compose.onNodeWithText("Interface", substring = false).assertIsDisplayed().performClick()
-        compose.onNodeWithText("Apply selected sections").assertIsDisplayed().assertIsEnabled()
+        val apply = compose.onNodeWithText("Apply selected sections").assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
+        val sections = compose.onNodeWithTag("Appearance profile sections").fetchSemanticsNode().boundsInRoot
+        assertTrue(apply.right <= sections.left && apply.bottom > sections.top && apply.top < sections.bottom)
         compose.onNodeWithText("Preview mini player").assertIsDisplayed()
     }
 }

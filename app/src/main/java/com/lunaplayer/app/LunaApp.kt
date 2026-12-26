@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -67,6 +68,8 @@ import com.lunaplayer.app.ui.SoundTab
 import com.lunaplayer.app.ui.TrackBrowseDestination
 import com.lunaplayer.app.ui.TrackDeletionHost
 import com.lunaplayer.app.ui.TrackSharingHost
+import com.lunaplayer.app.ui.imeOpen
+import com.lunaplayer.app.ui.isLandscapeWindow
 import com.lunaplayer.app.ui.rememberLibrarySearchState
 import com.lunaplayer.app.ui.rememberQueueSearchState
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -209,12 +212,15 @@ internal fun LunaApp(vm: LunaViewModel, playerLaunchRequest: Int = 0) {
         }) {
             TrackSharingHost {
                 PlayerWindowTheme(vm, library.settings, screen == "Player") {
+                    val landscape = screen != "Player" && isLandscapeWindow()
+                    val editing = landscape && imeOpen()
                     Scaffold(
+                        modifier = if (landscape) Modifier.imePadding() else Modifier,
                         containerColor = if (screen == "Player") Color.Transparent else MaterialTheme.colorScheme.background,
                         contentColor = MaterialTheme.colorScheme.onBackground,
                         snackbarHost = { if (screen != "Player" && !showQueue) SnackbarHost(snackbar) },
                         bottomBar = {
-                            if (!screen.startsWith("Appearance") && screen != "Diagnostics" && !screen.startsWith("Transfer")) AppDock(screen, library.settings.appearance.navigation.normalized(),
+                            if (!editing && !screen.startsWith("Appearance") && screen != "Diagnostics" && !screen.startsWith("Transfer")) AppDock(screen, library.settings.appearance.navigation.normalized(),
                                 onNavigate = { navigate(it) },
                                 miniPlayer = { if (screen != "Player") LiveMiniPlayer(vm, library, openPlayer) })
                         },

@@ -255,6 +255,58 @@ class AppearanceScreenTest {
         compose.onNode(hasContentDescription("Open artist: Artist") and hasAnyAncestor(isDialog())).assertDoesNotExist()
     }
 
+    @Test @Config(qualifiers = "w780dp-h320dp-mdpi")
+    fun landscapeKeepsPlayerAndDockPreviewsBesideTheScrollingControls() {
+        val settings = AppSettings(appearance = AppearancePreferences(navigation = NavigationAppearance(
+            miniPlayerLayout = "comfortable", miniPlayerControlsPlacement = "below",
+            miniPlayerControls = listOf("previous", "play", "next", "favorite"))))
+        compose.setContent { LunaTheme(settings) { AppearanceScreen(settings, {}, {}) } }
+        fun assertPreviewBesideControls(description: String) {
+            val preview = compose.onNodeWithContentDescription(description).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val controls = compose.onNodeWithTag("Appearance settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(preview.right <= controls.left && controls.top < preview.bottom && preview.top < controls.bottom)
+        }
+        compose.onNodeWithText("Landscape").assertIsSelected()
+        compose.onNodeWithTag("Appearance settings").performScrollToNode(hasContentDescription("Quick action opacity"))
+        assertPreviewBesideControls("Player preview")
+        compose.onNodeWithContentDescription("Full screen preview").performClick()
+        compose.onNode(hasContentDescription("Play") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText("Done").performClick()
+        for (section in listOf("Mini player", "Navigation")) {
+            compose.onNodeWithText(section).assertIsDisplayed().performClick()
+            assertPreviewBesideControls("Mini player preview")
+            compose.onNodeWithTag("Appearance settings").performScrollToNode(hasText("Reset ${section.lowercase()} settings"))
+        }
+    }
+
+    @Test @Config(qualifiers = "w700dp-h320dp-mdpi")
+    fun landscapeSearchTargetsTheRightGroupWithEnlargedControls() {
+        val settings = AppSettings(appearance = AppearancePreferences(uiScale = 1.2f, textScale = 1.25f))
+        compose.setContent { LunaTheme(settings) { AppearanceScreen(settings, {}, {},
+            initialSection = AppearanceSection.INTERFACE, initialGroup = 2) } }
+        compose.onNodeWithText("Color").assertIsDisplayed()
+        compose.onNodeWithText("Keep screen awake").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Search appearance settings").performClick()
+        compose.onNodeWithTag("Appearance search").performTextInput("categories")
+        compose.onNodeWithTag("Appearance search").performImeAction()
+        compose.onNode(hasText("Library categories") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNodeWithText("Fast scrolling").assertIsDisplayed()
+        compose.onNodeWithText("Library categories").assertIsDisplayed()
+        compose.onNodeWithTag("Appearance settings").performScrollToNode(hasContentDescription("Show Albums"))
+    }
+
+    @Test @Config(qualifiers = "w540dp-h260dp-land-mdpi")
+    fun compactLandscapeRetainsOrientationAndPreviewAccessWithoutCoveringSettings() {
+        val settings = AppSettings(appearance = AppearancePreferences(uiScale = 1.25f, textScale = 1.25f))
+        compose.setContent { LunaTheme(settings) { AppearanceScreen(settings, {}, {}) } }
+        compose.onNodeWithContentDescription("Switch to portrait layout").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Portrait layout").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Full screen preview").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithTag("Appearance settings").performScrollToNode(hasText("Reset portrait settings"))
+        compose.onNodeWithText("Reset portrait settings").assertIsDisplayed()
+    }
+
     @Test fun resettingOnePlayerOrientationPreservesTheOtherAndSharedPreferences() {
         val original = AppSettings(waveformSeekbar = true, playerGestures = false,
             appearance = AppearancePreferences(background = "blurred", player = PlayerAppearance(metadata = "artist"),

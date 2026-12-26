@@ -198,6 +198,34 @@ class TrackInformationTest {
         compose.onNodeWithContentDescription("Close track information").assertIsDisplayed().assertIsEnabled()
     }
 
+    @Test
+    @Config(qualifiers = "w720dp-h320dp-land-mdpi")
+    fun landscapeKeepsArtworkAndEditActionsReachableAlongsideScrollableMetadata() {
+        val track = Track("landscape", "file:///song.flac", "Song", artist = "Artist")
+        val tags = AudioTagSnapshot("Vorbis", listOf(AudioTagField("TITLE", listOf("Song"))), true, "fixture", 10)
+        var edited = false
+        compose.setContent {
+            LunaTheme(AppSettings()) {
+                TrackInformationSheet(track, TrackDetails(listOf("Title" to track.title, "Artist" to track.artist,
+                    "Sample rate" to "48000 Hz", "URI" to track.uri)), null, artwork = { Box(it) },
+                    onDismiss = {}, tags = tags, onEdit = { edited = true }, onEditArtwork = {})
+            }
+        }
+        val cover = compose.onNodeWithContentDescription("Edit album art")
+        val list = compose.onNodeWithTag("track-details-list")
+        assertTrue(cover.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.right <=
+            list.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left)
+        list.performScrollToNode(hasText("File & location"))
+        compose.onNodeWithText("File & location").performClick()
+        list.performScrollToNode(hasText(track.uri))
+        compose.onNodeWithText(track.uri).assertIsDisplayed()
+        cover.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Copy track information").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Edit tags").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(edited) }
+        compose.onNodeWithContentDescription("Close track information").assertIsDisplayed()
+    }
+
     @Test fun recoveryKeepsEditingDisabledAndRestoreDiscoverable() {
         val tags = AudioTagSnapshot("ID3v2.4", listOf(AudioTagField("TIT2", listOf("Original title"))), true, "fixture", 10)
         var restored = false

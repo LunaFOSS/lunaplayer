@@ -43,10 +43,15 @@ internal fun LibraryListOptionsSheet(
     }
     // A modal has its own ComposeView, whose default density would discard the app's text scale.
     val contentDensity = LocalDensity.current
+    val landscape = isLandscapeWindow()
+    val scope = if (contextLabel.startsWith("Tracks in "))
+        "All ${contextLabel.removePrefix("Tracks in ").lowercase()} share these choices"
+    else "Only the ${contextLabel.lowercase()} view"
     // Settings scroll independently of the sheet. Transferring an edge fling to the sheet
     // both stretches its contents and turns a normal return to the top into a dismissal.
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetMaxWidth = if (landscape) 880.dp else BottomSheetDefaults.SheetMaxWidth,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetGesturesEnabled = false,
         dragHandle = null,
@@ -54,34 +59,46 @@ internal fun LibraryListOptionsSheet(
         CompositionLocalProvider(LocalDensity provides contentDensity) {
             // The sheet needs the full window height to position its bottom anchor.
             // Apply the height limit to the content inside it.
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 16.dp, bottom = 16.dp)
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                val padding = if (landscape) 4.dp else 16.dp
+                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = padding, bottom = padding)
                     .testTag("List options header"), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("List options", style = MaterialTheme.typography.headlineSmall)
-                        Text(contextLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(if (contextLabel.startsWith("Tracks in "))
-                            "All ${contextLabel.removePrefix("Tracks in ").lowercase()} share these choices"
-                            else "Only the ${contextLabel.lowercase()} view", Modifier.padding(top = 2.dp),
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                    if (landscape) {
+                        Text("List options", style = MaterialTheme.typography.titleLarge)
+                        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                            Text(contextLabel, style = MaterialTheme.typography.titleSmall)
+                            Text(scope, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        Column(Modifier.weight(1f)) {
+                            Text("List options", style = MaterialTheme.typography.headlineSmall)
+                            Text(contextLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(scope, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                        }
                     }
                     TextButton(onDismiss) { Text("Done") }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
                 val scroll = rememberScrollState()
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                val layoutChoices: @Composable () -> Unit = {
+                    ListOptionsHeading("Layout")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("list" to "List", "compact" to "Compact list", "grid" to "Grid", "detailed" to "Detailed list").forEach { (mode, label) ->
+                            FilterChip(layout == mode, { onLayout(mode) }, label = { Text(label) })
+                        }
+                    }
+                    ListOptionsToggle("Show artwork", presentation.showArtwork) { onPresentation(presentation.copy(showArtwork = it)) }
+                }
+                val options: @Composable BoxScope.(Boolean) -> Unit = { split ->
                     Column(Modifier.fillMaxWidth().testTag("List options content")
                         .verticalScroll(scroll, overscrollEffect = null).padding(start = 24.dp, end = StandardScrollContentEnd, bottom = 24.dp)) {
-                        ListOptionsHeading("Layout")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("list" to "List", "compact" to "Compact list", "grid" to "Grid", "detailed" to "Detailed list").forEach { (mode, label) ->
-                                FilterChip(layout == mode, { onLayout(mode) }, label = { Text(label) })
-                            }
-                        }
-                        ListOptionsToggle("Show artwork", presentation.showArtwork) { onPresentation(presentation.copy(showArtwork = it)) }
+                        if (!split) layoutChoices()
                         if (trackList) {
-                            LibraryTrackPreview(layout, presentation)
-                            ListOptionsDivider()
+                            if (!split) {
+                                LibraryTrackPreview(layout, presentation)
+                                ListOptionsDivider()
+                            }
                             ListOptionsHeading("Track title")
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 LibraryTitleSource.entries.forEach { source ->
@@ -114,7 +131,7 @@ internal fun LibraryListOptionsSheet(
                                 ListOptionsToggle("Show duration", presentation.showsDuration(layout)) { onPresentation(presentation.copy(showDuration = it)) }
                             }
                         }
-                        ListOptionsDivider()
+                        if (trackList || !split) ListOptionsDivider()
                         ListOptionsHeading("Order")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(order == null, { onPresentation(presentation.copy(sort = null, descending = null)) }, label = { Text("Default order") })
@@ -130,7 +147,7 @@ internal fun LibraryListOptionsSheet(
                             FilterChip(!order.descending, { onPresentation(presentation.copy(descending = false)) }, label = { Text("Ascending") })
                             FilterChip(order.descending, { onPresentation(presentation.copy(descending = true)) }, label = { Text("Descending") })
                         }
-                        if (trackList) Text("Letters follow the selected sort field. Numeric, date and saved playlist orders use a regular scrollbar.",
+                        if (trackList) Text("Letters follow the selected sort field. For other orders, jump by track name without changing the order.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (trackList) {
                             ListOptionsDivider()
@@ -158,6 +175,10 @@ internal fun LibraryListOptionsSheet(
                     }
                     FastScrollOverlay(scroll)
                 }
+                SettingsPanes(Modifier.fillMaxWidth().weight(1f), summary = {
+                    if (trackList) LibraryTrackPreview(layout, presentation)
+                    layoutChoices()
+                }, content = options)
             }
         }
     }

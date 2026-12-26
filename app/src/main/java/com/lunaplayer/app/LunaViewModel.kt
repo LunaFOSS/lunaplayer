@@ -80,11 +80,12 @@ class LunaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun applySettingsBackup(file: BackupDocument, selected: Set<String>) = libraryWork.withLock {
+    private suspend fun applySettingsBackup(file: BackupDocument, selected: Set<String>,
+                                            resolutions: BackupResolutions) = libraryWork.withLock {
         val current = captureSettings()
         val app = getApplication<Application>()
         val result = try {
-            withContext(Dispatchers.IO) { file.apply(app, store, player, current, selected) }
+            withContext(Dispatchers.IO) { file.apply(app, store, player, current, selected, resolutions) }
         } finally {
             if ("favorites" in selected || "playlists" in selected) {
                 refreshOrganization()

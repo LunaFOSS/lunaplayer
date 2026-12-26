@@ -65,29 +65,34 @@ internal fun SettingsTransferScreen(transfers: SettingsTransfers, playback: Play
         state.message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.primary) }
         if (review == null) {
             val scroll = rememberLazyListState()
-            Box(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val paired = canPairSettings(maxWidth)
                 LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 20.dp, end = StandardScrollContentEnd, top = 12.dp, bottom = 12.dp)) {
                     item {
-                        Text("Choose what to save in one JSON file and what to bring back. Music stays on your device.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SettingsAction(Icons.Outlined.FileUpload, "Export settings", transfers::prepareExport,
-                            "Settings, favorites, playlists, history, saved layouts and more")
-                        SettingsAction(Icons.Outlined.FileDownload, "Import settings", {
-                            if (!state.busy) importer.launch(ImportFile.Settings)
-                        }, "Review changes before applying them")
-                        Text("On a new device, scan or add your music first so Luna Player can match saved tracks.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider(Modifier.padding(top = 20.dp))
-                        SettingsAction(Icons.Outlined.Palette, "Appearance profiles", onProfiles, "Save or share one visual setup")
-                        SettingsAction(Icons.Outlined.Equalizer, "Audio presets", { presets = true }, "Sound settings in JSON or Equalizer APO format")
+                        SettingsSections(paired, first = {
+                            Text("Choose what to save in one JSON file and what to bring back. Music stays on your device.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            SettingsAction(Icons.Outlined.FileUpload, "Export settings", transfers::prepareExport,
+                                "Settings, favorites, playlists, history, saved layouts and more")
+                            SettingsAction(Icons.Outlined.FileDownload, "Import settings", {
+                                if (!state.busy) importer.launch(ImportFile.Settings)
+                            }, "Review changes before applying them")
+                            Text("On a new device, scan or add your music first so Luna Player can match saved tracks.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }) {
+                            if (!paired) HorizontalDivider(Modifier.padding(top = 20.dp))
+                            SettingsAction(Icons.Outlined.Palette, "Appearance profiles", onProfiles, "Save or share one visual setup")
+                            SettingsAction(Icons.Outlined.Equalizer, "Audio presets", { presets = true }, "Sound settings in JSON or Equalizer APO format")
+                        }
                     }
                 }
                 FastScrollOverlay(scroll)
             }
         } else {
             TransferChoices(review.rows, review.version, enabled = !state.busy && playback.connected,
-                waiting = !playback.connected, review = review) { selected ->
+                waiting = !playback.connected, review = review,
+                resolutions = state.resolutions, onResolve = transfers::resolve) { selected ->
                 if (review.version == null) {
                     pending = selected.toList()
                     exporter.launch(playerExportName("settings"))
@@ -99,7 +104,7 @@ internal fun SettingsTransferScreen(transfers: SettingsTransfers, playback: Play
 }
 
 @Composable
-private fun TransferNotes(review: BackupReview, selected: List<String>) {
+private fun TransferNotes(review: BackupReview, selected: Set<String>) {
     val importing = review.version != null
     val notes = buildList {
         if (!importing) {
@@ -108,10 +113,10 @@ private fun TransferNotes(review: BackupReview, selected: List<String>) {
             if (selected.any { it in listOf("favorites", "playlists", "history", "bookmarks", "rules", "positions", "profiles", "presets", "outputs") }) {
                 add("Saved items merge with this device. Matching entries update in place. Listening totals keep the higher values.")
             }
-            if (review.missing > 0) {
+            if (review.missing > 0 && selected.any { it in listOf("favorites", "playlists", "history", "bookmarks", "positions", "rules", "queue") }) {
                 add("Unmatched songs will be skipped (${review.missing}). Scan or add missing music and reopen this file to match them.")
             }
-            if (review.skippedPlaylists > 0) add("Playlists with missing songs will stay unchanged (${review.skippedPlaylists}).")
+            if ("playlists" in selected && review.skippedPlaylists > 0) add("Playlists with missing songs will stay unchanged (${review.skippedPlaylists}).")
             if ("queue" in selected) {
                 if (review.missingQueue > 0) add("${review.missingQueue} unavailable queue entries will be skipped.")
                 if (review.replacesQueue) add("The imported queue will replace your current queue and start paused.")
@@ -128,8 +133,34 @@ private fun TransferNotes(review: BackupReview, selected: List<String>) {
 }
 
 @Composable
+private fun ConflictNotice(
+    affected: List<TransferRow>, conflicts: List<BackupConflict>, resolutions: BackupResolutions,
+    remaining: Int, onDeselect: () -> Unit, onReview: () -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(if (remaining == 0) "Matches reviewed" else "Multiple records match the same item",
+                style = MaterialTheme.typography.titleSmall)
+            Text("Affected sections · ${affected.joinToString { it.title }}", style = MaterialTheme.typography.bodySmall)
+            if (remaining > 0) {
+                Text("Choose which records to use, or leave these sections out and import the rest.",
+                    Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
+                TextButton(onDeselect) { Text("Deselect affected sections") }
+            } else {
+                val skipped = conflicts.count { resolutions[it.key] == BackupResolution.Skip }
+                Text("${conflicts.size - skipped} resolved · $skipped skipped", style = MaterialTheme.typography.bodySmall)
+                TextButton(onReview) { Text("Review choices") }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun TransferChoices(rows: List<TransferRow>, sourceVersion: String?, enabled: Boolean,
-    waiting: Boolean, review: BackupReview? = null, onConfirm: (Set<String>) -> Unit) {
+    waiting: Boolean, review: BackupReview? = null,
+    resolutions: BackupResolutions = emptyMap(), onResolve: (BackupResolutions) -> Unit = {},
+    onConfirm: (Set<String>) -> Unit) {
     val importing = sourceVersion != null
     val ids = rows.map { it.id }
     var selected by rememberSaveable(ids, importing) {
@@ -139,85 +170,109 @@ internal fun TransferChoices(rows: List<TransferRow>, sourceVersion: String?, en
     var changesOnly by rememberSaveable(importing) { mutableStateOf(importing) }
     val visible = rows.filter { !changesOnly || it.changed }
     val groups = visible.groupBy { it.group }
+    val conflicts = review?.conflicts.orEmpty()
+    val selectedIds = selected.intersect(visible.map { it.id }.toSet())
+    val selectedConflicts = remember(conflicts, selectedIds) { conflicts.filter { it.key.section in selectedIds } }
+    val counts = remember(conflicts) { conflicts.groupingBy { it.key.section }.eachCount() }
+    val remaining = selectedConflicts.count { it.key !in resolutions }
+    var resolving by rememberSaveable(ids) { mutableStateOf(false) }
+    if (resolving && selectedConflicts.isNotEmpty()) {
+        BackupConflictsDialog(selectedConflicts, resolutions, onResolve, onClose = { resolving = false })
+    }
     val scroll = rememberLazyListState()
     fun choose(group: List<TransferRow>, include: Boolean) {
         val keys = group.map { it.id }.toSet()
         selected = if (include) (selected + keys).distinct() else selected.filterNot { it in keys }
     }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) {
-            LazyColumn(state = scroll, contentPadding = PaddingValues(start = 20.dp, end = StandardScrollContentEnd, bottom = 16.dp),
-                modifier = Modifier.fillMaxSize()) {
-                item {
-                    if (!sourceVersion.isNullOrEmpty()) Text("From Luna Player $sourceVersion")
-                    if (importing) {
-                        val count = rows.count { it.changed }
-                        Text("$count ${if (count == 1) "change" else "changes"} · ${rows.size - count} unchanged")
-                        if (selected.any { it.startsWith("audio.") || it.startsWith("playback.") || it == "transport" }) {
-                            Text("Sound and output changes can affect current playback.", style = MaterialTheme.typography.bodySmall)
-                        }
+    val summary: @Composable () -> Unit = {
+        if (!sourceVersion.isNullOrEmpty()) Text("From Luna Player $sourceVersion")
+        if (importing) {
+            val count = rows.count { it.changed }
+            Text("$count ${if (count == 1) "change" else "changes"} · ${rows.size - count} unchanged")
+            if (selectedIds.any { it.startsWith("audio.") || it.startsWith("playback.") || it == "transport" }) {
+                Text("Sound and output changes can affect current playback.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (selectedConflicts.isNotEmpty()) {
+            val affected = rows.filter { it.id in counts && it.id in selectedIds }
+            ConflictNotice(affected, selectedConflicts, resolutions, remaining,
+                onDeselect = { choose(affected, false) }, onReview = { resolving = true })
+        }
+        if (review != null) TransferNotes(review, selectedIds)
+        FlowRow(verticalArrangement = Arrangement.Center) {
+            TextButton({ choose(visible, true) }) { Text("All") }
+            TextButton({ choose(visible, false) }) { Text("None") }
+            if (importing) FilterChip(changesOnly, {
+                if (!changesOnly) choose(rows.filterNot { it.changed }, false)
+                changesOnly = !changesOnly
+            }, { Text("Changes only") })
+        }
+    }
+    SettingsPanes(Modifier.fillMaxSize(), summary = summary, footer = {
+        if (waiting) Text("Waiting for playback settings…", Modifier.padding(horizontal = 20.dp))
+        Button({
+            if (remaining > 0) resolving = true else onConfirm(selectedIds)
+        }, enabled = selectedIds.isNotEmpty() && (enabled || remaining > 0),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text(when {
+                remaining > 0 -> "Resolve matches ($remaining)"
+                importing -> "Apply selected (${selectedIds.size})"
+                else -> "Export selected (${selectedIds.size})"
+            })
+        }
+    }) { split ->
+        LazyColumn(state = scroll, contentPadding = PaddingValues(start = 20.dp, end = StandardScrollContentEnd, bottom = 16.dp),
+            modifier = Modifier.fillMaxSize()) {
+            if (!split) item { summary() }
+            for ((group, fields) in groups) {
+                item(key = group) {
+                    val count = fields.count { it.id in selected }
+                    val state = when (count) {
+                        0 -> ToggleableState.Off
+                        fields.size -> ToggleableState.On
+                        else -> ToggleableState.Indeterminate
                     }
-                    if (review != null) TransferNotes(review, selected)
-                    FlowRow(verticalArrangement = Arrangement.Center) {
-                        TextButton({ choose(visible, true) }) { Text("All") }
-                        TextButton({ choose(visible, false) }) { Text("None") }
-                        if (importing) FilterChip(changesOnly, {
-                            if (!changesOnly) choose(rows.filterNot { it.changed }, false)
-                            changesOnly = !changesOnly
-                        }, { Text("Changes only") })
+                    HorizontalDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(48.dp).semantics { contentDescription = "Select $group" }.triStateToggleable(state, role = Role.Checkbox) {
+                            choose(fields, count != fields.size)
+                        }, contentAlignment = Alignment.Center) { TriStateCheckbox(state, null) }
+                        Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable {
+                            open = if (open == group) null else group
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Text(group, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Text("$count / ${fields.size}", style = MaterialTheme.typography.bodyMedium)
+                            Icon(if (open == group) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                        }
                     }
                 }
-                for ((group, fields) in groups) {
-                    item(key = group) {
-                        val count = fields.count { it.id in selected }
-                        val state = when (count) {
-                            0 -> ToggleableState.Off
-                            fields.size -> ToggleableState.On
-                            else -> ToggleableState.Indeterminate
-                        }
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(48.dp).semantics { contentDescription = "Select $group" }.triStateToggleable(state, role = Role.Checkbox) {
-                                choose(fields, count != fields.size)
-                            }, contentAlignment = Alignment.Center) { TriStateCheckbox(state, null) }
-                            Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable {
-                                open = if (open == group) null else group
-                            }, verticalAlignment = Alignment.CenterVertically) {
-                                Text(group, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                Text("$count / ${fields.size}", style = MaterialTheme.typography.bodyMedium)
-                                Icon(if (open == group) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                if (open == group) items(fields, key = { it.id }) { row ->
+                    val checked = row.id in selected
+                    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) {
+                        choose(listOf(row), it)
+                    }.padding(start = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked, null, Modifier.padding(8.dp))
+                        Column {
+                            Text(row.title)
+                            counts[row.id]?.let { count ->
+                                Text(if (count == 1) "1 item with multiple matches" else "$count items with multiple matches",
+                                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
-                        }
-                    }
-                    if (open == group) items(fields, key = { it.id }) { row ->
-                        val checked = row.id in selected
-                        Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) {
-                            choose(listOf(row), it)
-                        }.padding(start = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked, null, Modifier.padding(8.dp))
-                            Column {
-                                Text(row.title)
-                                val value = describe(row.id, row.current)
-                                val detail = when {
-                                    !row.changed -> value
-                                    row.incoming is BackupSummary && value == row.incoming.detail -> "$value · Contents differ"
-                                    row.incoming is BackupSummary -> "Here · $value\nFile · ${row.incoming.detail}"
-                                    else -> "$value → ${describe(row.id, checkNotNull(row.incoming))}"
-                                }
-                                Text(detail,
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val value = describe(row.id, row.current)
+                            val detail = when {
+                                !row.changed -> value
+                                row.id !in counts && row.incoming is BackupSummary && value == row.incoming.detail -> "$value · Contents differ"
+                                row.incoming is BackupSummary -> "Here · $value\nFile · ${row.incoming.detail}"
+                                else -> "$value → ${describe(row.id, checkNotNull(row.incoming))}"
                             }
+                            Text(detail,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
-            FastScrollOverlay(scroll)
         }
-        if (waiting) Text("Waiting for playback settings…", Modifier.padding(horizontal = 20.dp))
-        Button({ onConfirm(selected.toSet()) }, enabled = enabled && selected.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-            Text(if (importing) "Apply selected (${selected.size})" else "Export selected (${selected.size})")
-        }
+        FastScrollOverlay(scroll)
     }
 }
 

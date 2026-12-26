@@ -40,6 +40,8 @@ Keep the file private. It can contain song names, paths and listening activity. 
 
 On a new device, scan or add your music first. Choose **Import settings**, review the changes and apply your selection. Favorites merge, matching playlists update in place and listening totals keep the higher values. Luna Player skips unmatched tracks and leaves playlists with missing songs unchanged. You can import again after adding the missing music. Importing a queue with available tracks replaces the current queue and leaves playback paused. Widget layouts apply in order by type. Add more widgets to use any remaining layouts.
 
+If several records match the same song or folder, choose **Resolve matches**. Pick a record, skip that item to keep its local data, or merge listening histories using the highest play count, longest listening time and most recent play date. **Skip remaining** keeps all other unresolved items unchanged. **Deselect affected sections** leaves those entire sections out of the import. Nothing changes until you choose **Apply selected**.
+
 ## Build and verify
 
 Use JDK 25, Android SDK Platform 37.0, Build Tools 36.0.0 and platform tools. Set `ANDROID_HOME` or add `sdk.dir=/path/to/Android/Sdk` to an untracked `local.properties`. Use the checked-in Gradle wrapper (`gradlew.bat` on Windows).

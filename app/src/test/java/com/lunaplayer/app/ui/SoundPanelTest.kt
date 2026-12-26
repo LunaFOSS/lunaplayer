@@ -215,6 +215,56 @@ class SoundPanelTest {
         compose.runOnIdle { assertEquals("Inspecting sections must not change playback", 0, changes) }
     }
 
+    @Test
+    @Config(qualifiers = "w760dp-h232dp-land-mdpi")
+    fun shallowPanelKeepsGraphAndTabsInViewBesideLiveFaders() {
+        var state by mutableStateOf(PlaybackState(connected = true, audio = AdvancedAudioSettings(graphicEnabled = true)))
+        screen({ state }, SoundActions(audio = { state = state.copy(audio = it) }), onBack = {})
+        val graph = compose.onNodeWithContentDescription("Equalizer frequency response", substring = true)
+        val controls = compose.onNodeWithTag("sound-settings")
+        assertTrue(graph.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.right <=
+            controls.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left)
+        compose.onNodeWithText("31.5").assertIsDisplayed()
+        compose.onNodeWithText("16k").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Enable Graphic equalizer").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertFalse(state.audio.graphicEnabled) }
+        compose.onNodeWithContentDescription("Enable Graphic equalizer").performClick()
+        compose.onNodeWithText("15 bands").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(15, state.audio.graphicBandCount) }
+        progress("25 hertz equalizer gain in decibels", 4.75f)
+        compose.runOnIdle { assertEquals(4.75f, state.audio.graphicGainsDb.first(), 0f) }
+        compose.onNodeWithText("Add filter").performScrollTo().assertIsDisplayed()
+        graph.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Enable audio processing").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+        tab("Tone")
+        val label = compose.onNodeWithText("Bass").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val value = compose.onNodeWithContentDescription("Set Bass value").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val slider = compose.onNodeWithContentDescription("Bass").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("The slider should fit between the label and the value", label.right <= slider.left && slider.center.x < value.left)
+        progress("Bass", 3f)
+        compose.runOnIdle { assertEquals(3f, state.audio.bassDb, 0f) }
+        tab("Playback")
+        compose.onNodeWithContentDescription("Expand Navigation").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Previous restarts current track").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Playback speed").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Previous restarts current track").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h240dp-land-mdpi")
+    fun compactLandscapeWithLargeTextKeepsTabControlsAndLastSectionReachable() {
+        screen({ PlaybackState(connected = true) }, SoundActions(), fontScale = 1.7f,
+            initialTab = SoundTab.Output, onBack = {})
+        compose.onNodeWithContentDescription("Sound tab Output").assertIsSelected().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Expand Android route capabilities").performScrollTo().performClick()
+        compose.onNodeWithText("Crossfades").performScrollTo().assertIsDisplayed()
+        tab("Gain")
+        compose.onNodeWithContentDescription("Enable audio processing").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Set Player volume value").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+    }
+
     private fun screen(state: () -> PlaybackState, actions: SoundActions, fontScale: Float = 1f,
         initialTab: SoundTab = SoundTab.Equalizer, onBack: (() -> Unit)? = null) {
         compose.setContent {

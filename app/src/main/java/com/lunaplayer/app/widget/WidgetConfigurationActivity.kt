@@ -59,6 +59,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lunaplayer.app.data.AppSettings
+import com.lunaplayer.app.ui.AdaptiveTabRow
+import com.lunaplayer.app.ui.isLandscapeWindow
 import com.lunaplayer.app.ui.LunaTheme
 import com.lunaplayer.app.ui.FastScrollBar
 import com.lunaplayer.app.ui.FastScrollOverlay
@@ -274,43 +276,44 @@ internal fun WidgetEditor(id: Int, artworkProvider: Boolean, initial: WidgetAppe
             }
         })
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Live preview", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Box {
-                        TextButton(onClick = { presetMenu = true }, enabled = !saving) {
-                            Text("Presets")
-                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, Modifier.size(18.dp))
-                        }
-                        DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
-                            WidgetPreset.entries.forEach { preset ->
-                                DropdownMenuItem(text = { Text(preset.label) }, modifier = Modifier.semantics {
-                                    contentDescription = "${preset.label} preset"
-                                }, onClick = {
-                                    appearance = preset.appearance(artworkProvider); presetMenu = false
-                                })
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val sideBySide = isLandscapeWindow() && maxWidth >= 340.dp
+            val compactPreview = sideBySide && maxWidth < 500.dp
+            val previewHeight = when {
+                sideBySide -> (maxHeight.value.toInt() - 124).coerceIn(72, 260)
+                shortScreen -> 84
+                else -> minOf(210, configuration.screenHeightDp / 4)
+            }
+            val previewPane: @Composable (Modifier) -> Unit = { pane ->
+                Column(pane.padding(horizontal = if (compactPreview) 8.dp else 16.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                        if (!compactPreview) Text("Live preview", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { presetMenu = true }, enabled = !saving) {
+                                Text("Presets")
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, Modifier.size(18.dp))
+                            }
+                            DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                                WidgetPreset.entries.forEach { preset ->
+                                    DropdownMenuItem(text = { Text(preset.label) }, modifier = Modifier.semantics {
+                                        contentDescription = "${preset.label} preset"
+                                    }, onClick = {
+                                        appearance = preset.appearance(artworkProvider); presetMenu = false
+                                    })
+                                }
                             }
                         }
                     }
-                }
-                if (preview != null) preview(appearance) else WidgetPreview(
-                    id, artworkProvider, appearance, snapshot, bitmap,
-                    maxHeight = if (shortScreen) 84 else minOf(210, configuration.screenHeightDp / 4),
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-            PrimaryScrollableTabRow(selectedTabIndex = section.ordinal, edgePadding = 8.dp, minTabWidth = 64.dp,
-                containerColor = MaterialTheme.colorScheme.surface) {
-                EditorSection.entries.forEach { option ->
-                    Tab(selected = section == option, enabled = !saving, onClick = { section = option },
-                        text = { Text(option.label) })
+                    if (preview != null) preview(appearance) else WidgetPreview(
+                        id, artworkProvider, appearance, snapshot, bitmap,
+                        maxHeight = previewHeight,
+                    )
+                    Spacer(Modifier.height(10.dp))
                 }
             }
-            // Independent scroll positions make switching between categories predictable.
-            key(section) {
-                Box(Modifier.fillMaxWidth().weight(1f)) {
+            // Each section keeps its own scroll position while the preview stays in view.
+            val controls: @Composable BoxScope.() -> Unit = {
                 LazyColumn(Modifier.fillMaxSize().testTag("Widget settings"), state = scrollStates[section.ordinal],
                     contentPadding = PaddingValues(start = 20.dp, end = StandardScrollContentEnd, top = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -465,6 +468,18 @@ internal fun WidgetEditor(id: Int, artworkProvider: Boolean, initial: WidgetAppe
                     error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
                 }
                 FastScrollBar(scrollStates[section.ordinal], Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
+            Column(Modifier.fillMaxSize()) {
+                if (!sideBySide) previewPane(Modifier.fillMaxWidth())
+                AdaptiveTabRow(EditorSection.entries.map { it.label }, section.ordinal,
+                    { section = EditorSection.entries[it] }, enabled = !saving)
+                Row(Modifier.fillMaxWidth().weight(1f)) {
+                    if (sideBySide) {
+                        previewPane(Modifier.fillMaxWidth(.4f).fillMaxHeight()
+                            .verticalScroll(rememberScrollState(), overscrollEffect = null))
+                        VerticalDivider()
+                    }
+                    key(section) { Box(Modifier.weight(1f).fillMaxHeight(), content = controls) }
                 }
             }
         }

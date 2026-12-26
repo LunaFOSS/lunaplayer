@@ -16,17 +16,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lunaplayer.app.playback.AdvancedAudioSettings
 import com.lunaplayer.app.playback.DspAudioProcessor
 import java.util.Locale
 import kotlin.math.*
 
+internal val LocalInlineSoundSliders = staticCompositionLocalOf { false }
 private val LocalSoundSectionDepth = compositionLocalOf { 0 }
 
 @Composable
@@ -48,17 +51,13 @@ internal fun SoundSlider(
     val useLog = logarithmic && range.start > 0f
     fun encode(number: Float) = if (useLog) ln(number) else number
     fun decode(number: Float) = if (useLog) exp(number) else number
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            SoundHelpButton(title, help)
-            TextButton({ editing = true }, enabled = enabled,
-                modifier = Modifier.semantics { contentDescription = "Set $title value" }) {
-                Text(valueLabel(localValue))
-            }
+    val valueButton: @Composable () -> Unit = {
+        TextButton({ editing = true }, enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = "Set $title value" }) {
+            Text(valueLabel(localValue))
         }
-        if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    val slider: @Composable () -> Unit = {
         Slider(value = encode(localValue), onValueChange = {
             changing = true
             localValue = decode(it).coerceIn(range)
@@ -70,9 +69,30 @@ internal fun SoundSlider(
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = title; stateDescription = valueLabel(localValue)
             })
-        if (startLabel.isNotEmpty() || endLabel.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(startLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(endLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (LocalInlineSoundSliders.current && subtitle.isEmpty() && startLabel.isEmpty() && endLabel.isEmpty()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(.43f))
+            Box(Modifier.width(48.dp)) { SoundHelpButton(title, help) }
+            Box(Modifier.weight(.57f)) { slider() }
+            // The track must stay still as a dragged value gains another digit or a sign.
+            Box(Modifier.width(108.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)),
+                contentAlignment = Alignment.CenterEnd) { valueButton() }
+        }
+    } else {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                SoundHelpButton(title, help)
+                valueButton()
+            }
+            if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            slider()
+            if (startLabel.isNotEmpty() || endLabel.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(startLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(endLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
     if (editing) SoundNumberDialog(title, localValue, range, onDismiss = { editing = false }) {
@@ -105,14 +125,14 @@ internal fun SoundNumberDialog(title: String, value: Float, range: ClosedFloatin
 
 @Composable
 internal fun SoundSwitch(title: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit,
-    detail: String? = null, help: SoundHelp? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+    detail: String? = null, help: SoundHelp? = null, description: String = title, compact: Boolean = false) {
+    Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = if (compact) 0.dp else 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         SoundHelpButton(title, help)
-        Switch(checked, onChange, enabled = enabled, modifier = Modifier.semantics { contentDescription = title })
+        Switch(checked, onChange, enabled = enabled, modifier = Modifier.semantics { contentDescription = description })
     }
 }
 
@@ -138,29 +158,31 @@ internal fun <T> SoundChoice(title: String, value: T, choices: List<Pair<T, Stri
 @Composable
 internal fun SoundSection(title: String, enabled: Boolean, checked: Boolean? = null,
     onChecked: ((Boolean) -> Unit)? = null, onReset: (() -> Unit)? = null,
-    initiallyExpanded: Boolean? = null, help: SoundHelp? = null, summary: String? = null,
+    initiallyExpanded: Boolean? = null, help: SoundHelp? = null, summary: String? = null, showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded != false) }
     val depth = LocalSoundSectionDepth.current
     Column(Modifier.fillMaxWidth().padding(start = if (depth > 0) 12.dp else 0.dp, bottom = 16.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min = 48.dp).then(if (initiallyExpanded != null)
-                Modifier.clickable { expanded = !expanded }.semantics {
-                    contentDescription = "${if (expanded) "Collapse" else "Expand"} $title"
-                } else Modifier), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                    if (!expanded && summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+        if (showHeader) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 48.dp).then(if (initiallyExpanded != null)
+                    Modifier.clickable { expanded = !expanded }.semantics {
+                        contentDescription = "${if (expanded) "Collapse" else "Expand"} $title"
+                    } else Modifier), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                        if (!expanded && summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                    }
+                    if (initiallyExpanded != null) Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        null, Modifier.size(20.dp))
                 }
-                if (initiallyExpanded != null) Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    null, Modifier.size(20.dp))
+                SoundHelpButton(title, help)
+                if (checked != null && onChecked != null) Switch(checked, onChecked, enabled = enabled,
+                    modifier = Modifier.semantics { contentDescription = "Enable $title" })
             }
-            SoundHelpButton(title, help)
-            if (checked != null && onChecked != null) Switch(checked, onChecked, enabled = enabled,
-                modifier = Modifier.semantics { contentDescription = "Enable $title" })
+            HorizontalDivider()
         }
-        HorizontalDivider()
         AnimatedVisibility(expanded) {
             Column(Modifier.fillMaxWidth()) {
                 CompositionLocalProvider(LocalSoundSectionDepth provides depth + 1) { content() }
@@ -175,7 +197,7 @@ internal fun SoundSection(title: String, enabled: Boolean, checked: Boolean? = n
 
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun EqualizerResponse(settings: AdvancedAudioSettings, sampleRate: Int) {
+internal fun EqualizerResponse(settings: AdvancedAudioSettings, sampleRate: Int, graphHeight: Dp = 120.dp) {
     val rate = sampleRate.takeIf { it > 0 } ?: 48_000
     val frequencies = remember(rate) { List(96) { index -> 20f * (min(20_000f, rate * .49f) / 20f).pow(index / 95f) } }
     val left = remember(settings, rate) { DspAudioProcessor.frequencyResponseDb(settings, frequencies, rate, 0) }
@@ -185,12 +207,12 @@ internal fun EqualizerResponse(settings: AdvancedAudioSettings, sampleRate: Int)
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
     val grid = MaterialTheme.colorScheme.outlineVariant
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Column(Modifier.fillMaxWidth().padding(vertical = if (graphHeight < 120.dp) 4.dp else 8.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("EQ response", style = MaterialTheme.typography.labelSmall)
             Text("${number(low, 0)}…+${number(high, 0)} dB", style = MaterialTheme.typography.labelSmall)
         }
-        Canvas(Modifier.fillMaxWidth().height(120.dp).semantics {
+        Canvas(Modifier.fillMaxWidth().height(graphHeight).semantics {
             contentDescription = "Equalizer frequency response, left and right, from ${number(low)} to ${number(high)} decibels"
         }) {
             val zero = size.height * high / (high - low)
@@ -205,9 +227,13 @@ internal fun EqualizerResponse(settings: AdvancedAudioSettings, sampleRate: Int)
             drawPath(curve(right), secondary, style = Stroke(2.dp.toPx()))
             drawPath(curve(left), primary, style = Stroke(2.dp.toPx()))
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            List(4) { index -> frequency(20f * (frequencies.last() / 20f).pow(index / 3f)) }.forEach {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val labels = if (maxWidth < 172.dp * LocalDensity.current.fontScale) 2 else 4
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                repeat(labels) { index ->
+                    val hz = 20f * (frequencies.last() / 20f).pow(index.toFloat() / (labels - 1))
+                    Text(frequency(hz), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         if (left != right) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -15,11 +17,40 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lunaplayer.app.data.AudioTagField
 import com.lunaplayer.app.data.AudioTagSnapshot
 import com.lunaplayer.app.data.M4aTags
 import com.lunaplayer.app.data.TagNames
+
+/** In a short window, pin the actions above the scrolling form and on-screen keyboard. */
+@Composable
+internal fun TrackEditDialog(title: String, onDismissRequest: () -> Unit, keyLabel: String? = null,
+    text: @Composable () -> Unit, confirmButton: @Composable () -> Unit, dismissButton: @Composable () -> Unit) {
+    val landscape = isLandscapeWindow()
+    val heading: @Composable () -> Unit = {
+        Column {
+            val lines = if (landscape) 1 else Int.MAX_VALUE
+            Text(title, style = if (landscape) MaterialTheme.typography.titleLarge else LocalTextStyle.current,
+                maxLines = lines, overflow = TextOverflow.Ellipsis)
+            if (keyLabel != null) Text(keyLabel, style = MaterialTheme.typography.labelSmall,
+                maxLines = lines, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (landscape) FullScreenInformationDialog(onDismissRequest) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { heading() }
+                dismissButton()
+                confirmButton()
+            }
+            HorizontalDivider()
+            Box(Modifier.weight(1f).fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) { text() }
+        }
+    } else AlertDialog(onDismissRequest, title = heading, text = text,
+        confirmButton = confirmButton, dismissButton = dismissButton)
+}
 
 @Composable
 internal fun TagEditorDialog(snapshot: AudioTagSnapshot, busy: Boolean, error: String?,
@@ -88,8 +119,8 @@ internal fun TagEditorDialog(snapshot: AudioTagSnapshot, busy: Boolean, error: S
     if (adding) {
         var name by remember { mutableStateOf("") }
         var invalid by remember { mutableStateOf<String?>(null) }
-        AlertDialog(onDismissRequest = { adding = false }, title = { Text("Add field") }, text = {
-            Column {
+        TrackEditDialog("Add field", onDismissRequest = { adding = false }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(when {
                     snapshot.format == M4aTags.FORMAT -> "Choose a standard M4A field. Custom fields are read-only."
                     snapshot.format.startsWith("ID3") -> "Choose a standard field or enter a custom name. Custom text fields use TXXX."
@@ -98,7 +129,7 @@ internal fun TagEditorDialog(snapshot: AudioTagSnapshot, busy: Boolean, error: S
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(TagNames.suggestions(snapshot.format)) { (label, key) -> AssistChip(onClick = { name = key }, label = { Text(label) }) }
                 }
-                OutlinedTextField(name, { name = it; invalid = null }, label = { Text("Field name") }, singleLine = true)
+                OutlinedTextField(name, { name = it; invalid = null }, Modifier.fillMaxWidth(), label = { Text("Field name") }, singleLine = true)
                 invalid?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }, confirmButton = {
@@ -137,14 +168,8 @@ internal fun TagFieldEditorDialog(snapshot: AudioTagSnapshot, field: AudioTagFie
     onDismiss: () -> Unit, onSave: (List<AudioTagField>) -> Unit, onGrantDocument: (() -> Unit)?) {
     var values by remember(snapshot, field.key) { mutableStateOf(field.values) }
     val changed = values != field.values
-    AlertDialog(onDismissRequest = { if (!busy) onDismiss() },
-        title = {
-            Column {
-                Text("Edit ${field.label}")
-                if (field.label != field.key) Text(field.key, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
+    TrackEditDialog("Edit ${field.label}", onDismissRequest = { if (!busy) onDismiss() },
+        keyLabel = field.key.takeIf { field.label != it },
         text = {
             val scroll = rememberLazyListState()
             Box(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {

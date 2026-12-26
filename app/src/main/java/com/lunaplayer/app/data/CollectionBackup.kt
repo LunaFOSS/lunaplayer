@@ -68,39 +68,58 @@ internal class CollectionBackup private constructor(
         else -> false
     }
 
-    /** Resolve identities before writing any sections. An ambiguous match must never cause
-     * a rule, listening record or position to silently overwrite another one. */
-    fun linked(links: BackupLinks): CollectionBackup {
+    /** Preview can defer individual matches. Restore requires a decision for every
+     * collision in the requested sections before touching any store. */
+    fun linked(
+        links: BackupLinks,
+        selected: Set<String> = summaries.mapTo(hashSetOf()) { it.id },
+        resolve: (BackupConflictKey) -> BackupResolution = { throw BackupMatchesChanged() },
+    ): CollectionBackup {
         if (links.identity) return this
-        val availableHistory = history?.filterKeys { it !in links.missingIds }
-        val availableRules = rules?.values?.filterNot { it.scope == PlaybackRuleScope.Track && it.key in links.missingUris }
-        val availablePositions = positions?.filterKeys { it !in links.missingUris }
-        val mappedHistory = availableHistory?.mapKeys { links.id(it.key) }
-        val mappedRules = availableRules?.associate { rule ->
-            val key = if (rule.scope == PlaybackRuleScope.Track) links.uri(rule.key)
-                else normalizePlaybackFolder(links.folder(rule.key))
-            val label = if (rule.scope == PlaybackRuleScope.Folder && key != rule.key &&
-                normalizePlaybackFolder(rule.label) == rule.key) key else rule.label
-            ruleId(rule.scope, key) to rule.copy(key = key, label = label)
-        }
-        val mappedPositions = availablePositions?.values?.associate { item ->
-            val uri = links.uri(item.uri)
-            uri to item.copy(uri = uri, folder = normalizePlaybackFolder(links.folder(item.folder)))
-        }
-        require(mappedHistory?.size == availableHistory?.size && mappedRules?.size == availableRules?.size &&
-            mappedPositions?.size == availablePositions?.size) { "Multiple backed-up records match the same library item." }
+        val mappedHistory = history?.takeIf { "history" in selected }?.linkRecords("history", resolve,
+            destination = { id, _ -> if (id in links.missingIds) null else links.id(id) },
+            merge = { records ->
+                // Use the same idempotent merge as ListeningHistory, even on repeat imports.
+                TrackListeningStats(records.maxOf { it.playCount }, records.maxOf { it.listenedMs },
+                    records.maxOf { it.lastPlayedAt })
+            })
+        val mappedRules = rules?.takeIf { "rules" in selected }?.linkRecords("rules", resolve,
+            destination = { _, rule ->
+                when (rule.scope) {
+                    PlaybackRuleScope.Track -> if (rule.key in links.missingUris) null else ruleId(rule.scope, links.uri(rule.key))
+                    PlaybackRuleScope.Folder -> ruleId(rule.scope, links.folder(rule.key))
+                }
+            },
+            source = { it.substringAfter(':') },
+            transform = { target, rule ->
+                val key = target.substringAfter(':')
+                val label = if (rule.scope == PlaybackRuleScope.Folder && key != rule.key &&
+                    normalizePlaybackFolder(rule.label) == rule.key) key else rule.label
+                rule.copy(key = key, label = label)
+            })
+        val mappedPositions = positions?.takeIf { "positions" in selected }?.linkRecords("positions", resolve,
+            destination = { uri, _ -> if (uri in links.missingUris) null else links.uri(uri) },
+            transform = { uri, item -> item.copy(uri = uri, folder = normalizePlaybackFolder(links.folder(item.folder))) })
         return CollectionBackup(
-            favorites?.asSequence()?.filterNot { it in links.missingIds }?.mapTo(linkedSetOf(), links::id),
+            favorites?.takeIf { "favorites" in selected }?.asSequence()
+                ?.filterNot { it in links.missingIds }?.mapTo(linkedSetOf(), links::id),
             // Never overwrite an existing playlist with a partial track list.
-            playlists?.filterNot { list -> list.trackIds.any { it in links.missingIds } }
+            playlists?.takeIf { "playlists" in selected }?.filterNot { list -> list.trackIds.any { it in links.missingIds } }
                 ?.map { it.copy(trackIds = it.trackIds.map(links::id).distinct()) },
             mappedHistory, mappedRules, mappedPositions,
         )
     }
 
+    internal fun conflictValue(section: String, key: String, dates: java.text.DateFormat): String? = when (section) {
+        "history" -> history?.get(key)?.describe(dates)
+        "rules" -> rules?.get(key)?.describe()
+        "positions" -> positions?.get(key)?.describe()
+        else -> error("Unexpected collection")
+    }
+
     suspend fun restore(context: Context, store: LibraryStore, selected: Set<String>, links: BackupLinks = BackupLinks()) =
         withContext(Dispatchers.IO) {
-            val data = linked(links)
+            val data = linked(links, selected)
             val favorites = if ("favorites" in selected) data.favorites.orEmpty() else emptySet()
             val playlists = if ("playlists" in selected) data.playlists.orEmpty() else emptyList()
             val rules = if ("rules" in selected) data.rules.orEmpty() else emptyMap()

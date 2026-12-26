@@ -3,11 +3,9 @@ package com.lunaplayer.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -17,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -27,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -44,6 +44,7 @@ import com.lunaplayer.app.playback.PlaybackState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private class LibraryFilterRequest(val catalog: LibraryIndex, val query: String, val favorites: Set<String>?)
 private class LibraryFilterResult(val request: LibraryFilterRequest?, val catalog: LibraryIndex)
@@ -245,49 +246,149 @@ internal fun LibraryScreen(
     BackHandler(active && groupId != null) { leaveGroup() }
     BackHandler(active && (searching || query.isNotBlank()), closeSearch)
 
-    Column(modifier.fillMaxSize()) {
-        PageHeader(if (playlistsOnly) "Playlists" else "Library") {
-            ActionIcon(if (onlyFavorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                if (onlyFavorites) "Show all tracks" else "Show favorites", { onlyFavorites = !onlyFavorites }, onlyFavorites)
-            ActionIcon(Icons.Rounded.Search, "Search library", { if (searching) closeSearch() else pageSearch.expanded = true },
-                active && searching, enabled = active)
-            ActionIcon(Icons.Rounded.Tune, "List options", { listOptionsOpen = true })
-        }
-        if (active && searching) {
-            OutlinedTextField(query, { pageSearch.query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
-                .testTag("Library search").focusRequester(searchFocus),
-                singleLine = true, placeholder = { Text(if (playlistsOnly && groupId == null) "Search playlists and tracks" else "Search tracks, artists, tags") },
-                leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                trailingIcon = { ActionIcon(Icons.Rounded.Close, if (query.isEmpty()) "Close search" else "Clear search", {
-                    if (query.isEmpty()) closeSearch() else {
-                        pageSearch.query = ""
-                        searchFocus.requestFocus()
-                        keyboard?.show()
+    val landscape = isLandscapeWindow()
+    val title = if (playlistsOnly) "Playlists" else "Library"
+    val showSummary = library.tracks.isNotEmpty() || playlistsOnly
+    val trackCount = if (updatingResults) "Updating results…" else if (!library.ready && group == null) "${library.totalCount} tracks" else
+        "${visibleTracks.size} ${if (onlyFavorites && !landscape) "favorite " else ""}${if (visibleTracks.size == 1) "track" else "tracks"}$duration"
+    val groupCount = if (updatingResults) "Updating results…" else "${groups.size} ${visibleCategory.lowercase()}"
+    val backDescription = if (returnToOrigin != null) onNavigateBackDescription else "Back to $category"
+    val groupActions: @Composable (Boolean) -> Unit = { compact ->
+        if (group != null && visibleCategory == "Folders") ActionIcon(Icons.Rounded.Tune, "Folder playback rules", {
+            rulesFolderTrack = group.tracks.firstOrNull()
+        })
+        if (editablePlaylist) {
+            val playlist = library.playlists.find { it.id == group.id }
+            val renamePlaylist = {
+                renameId = playlist?.id
+                renameInitial = playlist?.name.orEmpty()
+            }
+            if (compact) {
+                var options by remember { mutableStateOf(false) }
+                Box {
+                    ActionIcon(Icons.Rounded.MoreVert, "Playlist options", { options = true })
+                    DropdownMenu(options, { options = false }) {
+                        DropdownMenuItem({ Text("Rename playlist") }, { options = false; renamePlaylist() })
+                        DropdownMenuItem({ Text("Delete playlist") }, { options = false; deleting = playlist })
                     }
-                }) }, shape = RoundedCornerShape(6.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }))
-            LaunchedEffect(Unit) {
-                // The editor must be attached before focus and the IME are requested. A focus
-                // request alone can leave a newly inserted field waiting for a second tap.
-                withFrameNanos { }
-                searchFocus.requestFocus()
-                keyboard?.show()
+                }
+            } else {
+                ActionIcon(Icons.Rounded.Edit, "Rename playlist", renamePlaylist)
+                ActionIcon(Icons.Rounded.DeleteOutline, "Delete playlist", { deleting = playlist })
             }
         }
-        @Suppress("DEPRECATION")
-        if (!playlistsOnly) ScrollableTabRow(selectedTabIndex = categories.indexOf(category), edgePadding = 8.dp,
-            containerColor = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onSurface,
-            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }) {
-            categories.forEach { tab ->
-                Tab(selected = category == tab, onClick = { selectedCategory = tab; groupId = null }, text = { Text(tab) },
-                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    }
+    val playActions: @Composable (Boolean) -> Unit = { compact ->
+        val enabled = visibleTracks.isNotEmpty() && !updatingResults
+        val shuffleAll = { vm.shuffle(visibleTracks) }
+        val playAll = {
+            vm.player.setShuffle(false)
+            vm.player.play(visibleTracks, 0)
         }
-        if (onlyFavorites) FavoritesFilterNotice { onlyFavorites = false }
+        if (compact) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                ActionIcon(Icons.AutoMirrored.Rounded.PlaylistPlay, "Play options", { expanded = true }, enabled = enabled)
+                DropdownMenu(expanded, { expanded = false }) {
+                    DropdownMenuItem({ Text("Play all") }, { expanded = false; playAll() })
+                    DropdownMenuItem({ Text("Shuffle all") }, { expanded = false; shuffleAll() })
+                }
+            }
+        } else {
+            ActionIcon(Icons.Rounded.Shuffle, "Shuffle all", shuffleAll, enabled = enabled)
+            ActionIcon(Icons.Rounded.PlayArrow, "Play all", playAll, enabled = enabled)
+        }
+    }
+    val newPlaylist: @Composable () -> Unit = {
+        TextButton({ playlistDialog = true }) {
+            Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("New playlist")
+        }
+    }
+    val tools: @Composable () -> Unit = {
+        ActionIcon(if (onlyFavorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            if (onlyFavorites) "Show all tracks" else "Show favorites", { onlyFavorites = !onlyFavorites }, onlyFavorites)
+        if (!landscape || !searching) ActionIcon(Icons.Rounded.Search, "Search library",
+            { if (searching) closeSearch() else pageSearch.expanded = true }, active && searching, enabled = active)
+        ActionIcon(Icons.Rounded.Tune, "List options", { listOptionsOpen = true })
+    }
+    val search: @Composable (Modifier) -> Unit = { field ->
+        OutlinedTextField(query, { pageSearch.query = it }, field.testTag("Library search").focusRequester(searchFocus),
+            singleLine = true, placeholder = { Text(if (playlistsOnly && groupId == null) "Search playlists and tracks" else "Search tracks, artists, tags",
+                maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            trailingIcon = { ActionIcon(Icons.Rounded.Close, if (query.isEmpty()) "Close search" else "Clear search", {
+                if (query.isEmpty()) closeSearch() else {
+                    pageSearch.query = ""
+                    searchFocus.requestFocus()
+                    keyboard?.show()
+                }
+            }) }, shape = RoundedCornerShape(6.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }))
+        LaunchedEffect(Unit) {
+            // Attach the editor before requesting both focus and the IME.
+            withFrameNanos { }
+            searchFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
+
+    Column(modifier.fillMaxSize()) {
+        val selectCategory: (Int) -> Unit = { selectedCategory = categories[it]; groupId = null }
+        if (landscape) {
+            val detail = if (isTrackList) trackCount else groupCount
+            val extra = group?.subtitle?.takeIf { category in listOf("Albums", "Artists", "Folders") && !updatingResults }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val availableWidth = maxWidth
+                val inlineEdits = availableWidth >= 540.dp && !searching
+                val picker = !playlistsOnly && maxHeight < 160.dp + 16.dp * LocalDensity.current.fontScale
+                val compactPlay = availableWidth < (if (group != null || searching) 540.dp else 430.dp)
+                val summary = buildList {
+                    if (onlyFavorites) add("Favorites only")
+                    if (showSummary) add(detail)
+                    if (extra != null) add(extra)
+                }.joinToString(" · ")
+                Column {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .padding(start = if (group == null || searching) 16.dp else 4.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (searching && active) {
+                            search(Modifier.weight(1f).padding(vertical = 2.dp, horizontal = 4.dp))
+                            if (availableWidth >= 640.dp || onlyFavorites) {
+                                Text(if (onlyFavorites) "Favorites only" else detail, Modifier.widthIn(max = availableWidth * .23f).padding(horizontal = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            if (group != null) ActionIcon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription, leaveGroup)
+                            LibraryHeading(group?.name ?: if (picker) category else title, summary, onlyFavorites,
+                                if (picker && group == null) categories else emptyList(), selectCategory, Modifier.weight(1f))
+                        }
+                        if (!searching) groupActions(!inlineEdits)
+                        if (showSummary && (isTrackList || playlistsOnly)) {
+                            if (isTrackList) playActions(compactPlay)
+                            else if (compactPlay) ActionIcon(Icons.Rounded.Add, "New playlist", { playlistDialog = true })
+                            else newPlaylist()
+                            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
+                        }
+                        tools()
+                    }
+                    if (!playlistsOnly && !picker && !(searching && imeOpen())) {
+                        AdaptiveTabRow(categories, categories.indexOf(category), selectCategory)
+                    }
+                }
+            }
+        } else {
+            PageHeader(title) { tools() }
+            if (active && searching) search(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
+            if (!playlistsOnly) AdaptiveTabRow(categories, categories.indexOf(category), selectCategory)
+        }
+        if (onlyFavorites && !landscape) FavoritesFilterNotice { onlyFavorites = false }
         if (library.busy || updatingResults || !library.ready) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         else Spacer(Modifier.fillMaxWidth().height(2.dp))
         contentStates.SaveableStateProvider(contentKey) {
-        val listState = rememberLazyListState()
+        val listState = rememberLazyGridState()
         val gridState = rememberLazyGridState()
         var lastResultsQuery by rememberSaveable { mutableStateOf(effectiveQuery) }
         LaunchedEffect(effectiveQuery, updatingResults) {
@@ -321,53 +422,37 @@ internal fun LibraryScreen(
                 }
             }
         }
-        val scrolling by remember { derivedStateOf { listState.isScrollInProgress || gridState.isScrollInProgress } }
+        val visibleState = if (viewMode == "grid") gridState else listState
+        val scrolling by remember(visibleState) { derivedStateOf { visibleState.isScrollInProgress } }
         CompositionLocalProvider(LocalArtworkLoading provides !scrolling) {
         when {
             library.tracks.isEmpty() && (!library.ready || library.busy) -> LibraryLoadingState("Loading your library…", Modifier.weight(1f))
             library.tracks.isEmpty() && !library.busy && library.ready && !playlistsOnly -> EmptyLibrary(onScan, onImport, Modifier.weight(1f))
             group != null || visibleCategory == "Tracks" -> {
-                if (group != null) Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ActionIcon(Icons.AutoMirrored.Rounded.ArrowBack, if (returnToOrigin != null) onNavigateBackDescription else "Back to $visibleCategory", leaveGroup)
+                if (!landscape && group != null) Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ActionIcon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription, leaveGroup)
                     Column(Modifier.weight(1f)) {
                         Text(group.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val subtitle = if (category == "Playlists" && hasFilter) {
                             if (updatingResults) "Updating results…" else
-                                "${group.tracks.size} ${if (effectiveQuery.isNotEmpty()) "matching " else ""}${if (onlyFavorites) "favorite " else ""}${if (group.tracks.size == 1) "track" else "tracks"}"
+                                "${group.tracks.size} ${if (effectiveQuery.isNotEmpty()) "matching " else ""}${if (onlyFavorites && !landscape) "favorite " else ""}${if (group.tracks.size == 1) "track" else "tracks"}"
                         } else group.subtitle
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (visibleCategory == "Folders") ActionIcon(Icons.Rounded.Tune, "Folder playback rules", {
-                        rulesFolderTrack = group.tracks.firstOrNull()
-                    })
-                    if (editablePlaylist) {
-                        val playlist = library.playlists.find { it.id == group.id }
-                        ActionIcon(Icons.Rounded.Edit, "Rename playlist", {
-                            renameId = playlist?.id
-                            renameInitial = playlist?.name.orEmpty()
-                        })
-                        ActionIcon(Icons.Rounded.DeleteOutline, "Delete playlist", { deleting = playlist })
-                    }
+                    groupActions(false)
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (updatingResults) "Updating results…" else if (!library.ready && group == null) "${library.totalCount} tracks" else
-                        "${visibleTracks.size} ${if (onlyFavorites) "favorite " else ""}${if (visibleTracks.size == 1) "track" else "tracks"}$duration", style = MaterialTheme.typography.bodySmall,
+                if (!landscape) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(trackCount, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    ActionIcon(Icons.Rounded.Shuffle, "Shuffle all", {
-                        vm.shuffle(visibleTracks)
-                    }, enabled = visibleTracks.isNotEmpty() && !updatingResults)
-                    ActionIcon(Icons.Rounded.PlayArrow, "Play all", {
-                        vm.player.setShuffle(false)
-                        vm.player.play(visibleTracks, 0)
-                    }, enabled = visibleTracks.isNotEmpty() && !updatingResults)
+                    playActions(false)
                 }
                 if (visibleTracks.isEmpty() && updatingResults) LibraryLoadingState("Updating results…", Modifier.weight(1f))
                 else if (visibleTracks.isEmpty() && !library.busy) LibraryNoResults(effectiveQuery, onlyFavorites,
                     category, group?.name, group?.id, { pageSearch.query = "" }, { onlyFavorites = false }, Modifier.weight(1f))
-                else Box(Modifier.weight(1f).fillMaxWidth()) {
+                else LibraryItems(visibleState, alphabet, viewMode == "grid", true, Modifier.weight(1f)) { showTiles ->
                     val currentTrackId = playback.currentTrack?.id
                     val favorites = library.favorites
-                    val renderTrack: @Composable (Int, Track) -> Unit = { index, track ->
+                    itemsIndexed(visibleTracks, key = { _, track -> track.id }, contentType = { _, _ -> "track" }) { index, track ->
                         val favorite = track.id in favorites
                         val playing = currentTrackId == track.id
                         val enqueue = {
@@ -392,47 +477,25 @@ internal fun LibraryScreen(
                                 onPlaybackRules = { rulesTrack = track },
                                 onDelete = { onDelete(track) })
                         }
-                        if (viewMode == "grid") {
+                        if (showTiles) {
                             TrackTile(track, vm.repository, presentation, playing, playCounts[track.id], onTap, menu)
                         } else {
                             TrackRow(track, vm.repository, viewMode, presentation, favorite, playing, playCounts[track.id], onTap, menu)
                         }
                     }
-                    val rail = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
-                    if (viewMode == "grid") {
-                        LazyVerticalGrid(GridCells.Adaptive(145.dp), Modifier.fillMaxSize(), state = gridState,
-                            contentPadding = PaddingValues(start = 16.dp, end = 48.dp, top = 16.dp, bottom = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            itemsIndexed(visibleTracks, key = { _, track -> track.id }, contentType = { _, _ -> "track" }) { index, track ->
-                                renderTrack(index, track)
-                            }
-                        }
-                        FastScrollBar(gridState, rail, alphabet, libraryStyle = true)
-                    } else {
-                        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 8.dp, end = 48.dp, bottom = 12.dp)) {
-                            itemsIndexed(visibleTracks, key = { _, track -> track.id }, contentType = { _, _ -> "track" }) { index, track ->
-                                renderTrack(index, track)
-                            }
-                        }
-                        FastScrollBar(listState, rail, alphabet, libraryStyle = true)
-                    }
                 }
             }
             else -> {
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (updatingResults) "Updating results…" else "${groups.size} ${visibleCategory.lowercase()}", style = MaterialTheme.typography.bodySmall,
+                if (!landscape) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(groupCount, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    if (visibleCategory == "Playlists") TextButton({ playlistDialog = true }) {
-                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New playlist")
-                    }
+                    if (visibleCategory == "Playlists") newPlaylist()
                 }
                 if (groups.isEmpty() && updatingResults) LibraryLoadingState("Updating results…", Modifier.weight(1f))
                 else if (groups.isEmpty()) LibraryNoResults(effectiveQuery, onlyFavorites, category, null, null,
                     { pageSearch.query = "" }, { onlyFavorites = false }, Modifier.weight(1f))
-                else Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (viewMode == "grid") LazyVerticalGrid(GridCells.Adaptive(145.dp), Modifier.fillMaxSize(), state = gridState,
-                        contentPadding = PaddingValues(start = 20.dp, end = 48.dp, top = 8.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                else LibraryItems(visibleState, alphabet, viewMode == "grid", false, Modifier.weight(1f)) { showTiles ->
+                    if (showTiles) {
                         items(groups, key = { it.id }) { album ->
                             Column(Modifier.clip(RoundedCornerShape(6.dp))
                                 .background(if (presentation.showArtwork) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainerLow)
@@ -443,7 +506,7 @@ internal fun LibraryScreen(
                                 Text(album.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                    } else LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 12.dp, end = 48.dp, top = 4.dp, bottom = 4.dp)) {
+                    } else {
                         items(groups, key = { it.id }) { entry ->
                             val compact = viewMode == "compact"
                             val artworkSize = if (compact) 36.dp else 48.dp
@@ -470,8 +533,6 @@ internal fun LibraryScreen(
                             }
                         }
                     }
-                    if (viewMode == "grid") FastScrollBar(gridState, Modifier.align(Alignment.CenterEnd).fillMaxHeight(), alphabet, libraryStyle = true)
-                    else FastScrollBar(listState, Modifier.align(Alignment.CenterEnd).fillMaxHeight(), alphabet, libraryStyle = true)
                 }
             }
         }
@@ -524,6 +585,49 @@ internal fun LibraryScreen(
     }
 }
 
+/** Keep one scroll state per presentation as the number of columns changes. Each item
+ * retains its source index for playback, alphabet jumps and saved selection. */
+@Composable
+private fun LibraryItems(
+    state: LazyGridState, alphabet: AlphabetIndex?, grid: Boolean, tracks: Boolean,
+    modifier: Modifier, content: LazyGridScope.(showTiles: Boolean) -> Unit,
+) {
+    val landscape = isLandscapeWindow()
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Use the horizontal artwork row if a square would push even its title below the fold.
+        val labels = (if (tracks) 88.dp else 60.dp) * fontScale
+        val tiles = grid && (!landscape || maxHeight >= labels + 88.dp)
+        val contentEnd = if (landscape && !LocalAppearance.current.scrollLetters) StandardScrollContentEnd else 48.dp
+        val start = if (tracks) (if (tiles) 16.dp else 8.dp) else (if (tiles) 20.dp else 12.dp)
+        val gap = if (tiles && tracks) 12.dp else 16.dp
+        val minRowWidth = 164.dp + 148.dp * fontScale
+        val columns = when {
+            tiles && landscape -> {
+                val target = (maxHeight - labels).coerceIn(if (tracks) 112.dp else 92.dp, 168.dp)
+                val available = maxWidth - start - contentEnd
+                val count = ((available + gap) / (target + gap)).roundToInt().coerceAtLeast(1)
+                GridCells.Fixed(count)
+            }
+            tiles -> GridCells.Adaptive(145.dp)
+            landscape && maxWidth - start - contentEnd >= minRowWidth * 2 + gap -> GridCells.Fixed(2)
+            else -> GridCells.Fixed(1)
+        }
+        val padding = when {
+            tiles -> if (tracks && !landscape) 16.dp else 8.dp
+            tracks -> 0.dp
+            else -> 4.dp
+        }
+        LazyVerticalGrid(columns, Modifier.fillMaxSize(), state = state,
+            contentPadding = PaddingValues(start = start, end = contentEnd, top = padding,
+                bottom = if (tracks && !tiles) 12.dp else padding),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(if (!tiles) 0.dp else if (tracks) 16.dp else 20.dp),
+            content = { content(tiles) })
+        FastScrollBar(state, Modifier.align(Alignment.CenterEnd).fillMaxHeight(), alphabet, libraryStyle = true)
+    }
+}
+
 /** A matching playlist name includes all its tracks in the index. Inside a playlist,
  * search applies only to the tracks. Call on the Default dispatcher. */
 internal fun searchedPlaylists(catalog: LibraryIndex, playlists: List<Playlist>, query: String, favorites: Set<String>?, selectedId: String? = null): List<LibraryGroup> {
@@ -565,12 +669,45 @@ internal fun FavoritesFilterNotice(onClear: () -> Unit) {
 }
 
 @Composable
+private fun LibraryHeading(
+    title: String, summary: String, filtered: Boolean, categories: List<String>, selectCategory: (Int) -> Unit, modifier: Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val picker = categories.size > 1
+    val click = if (picker) Modifier.clickable(onClickLabel = "Choose category") { expanded = true } else Modifier
+    Box(modifier) {
+        Column(Modifier.fillMaxWidth().then(click).padding(end = 8.dp, top = 3.dp, bottom = 3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (picker) Icon(Icons.Rounded.ArrowDropDown, "Library categories")
+            }
+            if (summary.isNotEmpty()) Text(summary, style = MaterialTheme.typography.bodySmall,
+                color = if (filtered) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (picker) DropdownMenu(expanded, { expanded = false }) {
+            categories.forEachIndexed { index, name ->
+                DropdownMenuItem({ Text(name) }, { expanded = false; selectCategory(index) })
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmptyLibrary(onScan: () -> Unit, onImport: () -> Unit, modifier: Modifier) {
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = null).padding(24.dp),
+    val landscape = isLandscapeWindow()
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = null)
+        .padding(if (landscape) 12.dp else 24.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("No tracks", style = MaterialTheme.typography.titleLarge)
-        Button(onScan, modifier = Modifier.padding(top = 20.dp), shape = RoundedCornerShape(6.dp)) { Text("Scan device") }
-        TextButton(onImport, modifier = Modifier.padding(top = 4.dp)) { Text("Open audio files") }
+        FlowRow(Modifier.padding(top = if (landscape) 8.dp else 20.dp),
+            maxItemsInEachRow = if (landscape) 2 else 1,
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button(onScan, shape = RoundedCornerShape(6.dp)) { Text("Scan device") }
+            TextButton(onImport) { Text("Open audio files") }
+        }
     }
 }
 
@@ -601,12 +738,13 @@ internal fun LibraryNoResults(
         category == "Playlists" -> "Add tracks from their options menu."
         else -> "This collection has no tracks."
     }
+    val landscape = isLandscapeWindow()
     Column(modifier.fillMaxWidth().testTag("Library empty results")
-        .verticalScroll(rememberScrollState(), overscrollEffect = null).padding(24.dp),
+        .verticalScroll(rememberScrollState(), overscrollEffect = null).padding(if (landscape) 10.dp else 24.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(if (searching) Icons.Rounded.SearchOff else if (onlyFavorites) Icons.Rounded.FavoriteBorder else Icons.AutoMirrored.Rounded.QueueMusic,
+        if (!landscape) Icon(if (searching) Icons.Rounded.SearchOff else if (onlyFavorites) Icons.Rounded.FavoriteBorder else Icons.AutoMirrored.Rounded.QueueMusic,
             null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.outline)
-        Text(title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Text(title, Modifier.padding(top = if (landscape) 0.dp else 12.dp), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Text(explanation, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
         if (searching || onlyFavorites) FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

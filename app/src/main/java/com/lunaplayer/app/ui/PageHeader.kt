@@ -20,14 +20,19 @@ internal fun PageHeader(
     parentTitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val landscape = isLandscapeWindow()
     Row(modifier.fillMaxWidth().padding(start = if (onBack == null) 20.dp else 4.dp,
-        end = 8.dp, top = 8.dp, bottom = 4.dp).heightIn(min = 48.dp),
+        end = 8.dp, top = if (landscape) 0.dp else 8.dp, bottom = if (landscape) 0.dp else 4.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription) }
         Column(Modifier.weight(1f)) {
             if (parentTitle != null) Text(parentTitle, style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary)
-            Text(title, style = if (parentTitle == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineSmall,
+            Text(title, style = when {
+                landscape -> MaterialTheme.typography.titleLarge
+                parentTitle == null -> MaterialTheme.typography.headlineLarge
+                else -> MaterialTheme.typography.headlineSmall
+            },
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         actions()

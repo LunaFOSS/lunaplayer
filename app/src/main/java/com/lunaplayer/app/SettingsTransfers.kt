@@ -3,6 +3,8 @@ package com.lunaplayer.app
 import android.content.Context
 import android.net.Uri
 import com.lunaplayer.app.data.BackupDocument
+import com.lunaplayer.app.data.BackupMatchesChanged
+import com.lunaplayer.app.data.BackupResolutions
 import com.lunaplayer.app.data.BackupReview
 import com.lunaplayer.app.data.BackupSnapshot
 import kotlinx.coroutines.CancellationException
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 
 internal data class TransferState(
     val review: BackupReview? = null,
+    val resolutions: BackupResolutions = emptyMap(),
     val busy: Boolean = false,
     val message: String? = null,
     val error: String? = null,
@@ -27,7 +30,7 @@ internal class SettingsTransfers(
     private val app: Context,
     private val scope: CoroutineScope,
     private val snapshot: suspend () -> BackupSnapshot,
-    private val apply: suspend (BackupDocument, Set<String>) -> Unit,
+    private val apply: suspend (BackupDocument, Set<String>, BackupResolutions) -> Unit,
 ) {
     private val mutable = MutableStateFlow(TransferState())
     val state = mutable.asStateFlow()
@@ -92,10 +95,33 @@ internal class SettingsTransfers(
         mutable.value = TransferState(review = preview)
     }
 
+    // Keep potentially thousands of decisions with the document, outside saved instance state.
+    fun resolve(choices: BackupResolutions) {
+        val state = mutable.value
+        if (!state.busy && incoming != null) mutable.value = state.copy(resolutions = choices, error = null)
+    }
+
     fun restore(selected: Set<String>) = transfer("Import could not finish. Review the settings before trying again.") {
         val review = checkNotNull(mutable.value.review)
         require(selected.isNotEmpty() && review.rows.map { it.id }.containsAll(selected))
-        apply(checkNotNull(incoming), selected)
+        val file = checkNotNull(incoming)
+        val choices = mutable.value.resolutions
+        withContext(Dispatchers.Default) {
+            require(review.conflicts.none { it.key.section in selected && it.key !in choices }) {
+                "Review the remaining conflicts or deselect the affected sections."
+            }
+        }
+        try {
+            apply(file, selected, choices)
+        } catch (changed: BackupMatchesChanged) {
+            val current = snapshot()
+            mutable.value = withContext(Dispatchers.Default) {
+                val refreshed = file.review(current)
+                val valid = refreshed.conflicts.mapTo(hashSetOf()) { it.key }
+                mutable.value.copy(review = refreshed, resolutions = choices.filterKeys { it in valid })
+            }
+            throw changed
+        }
         incoming = null
         mutable.value = TransferState(message = "Settings applied")
     }

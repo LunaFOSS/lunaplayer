@@ -1,6 +1,5 @@
 package com.lunaplayer.app.ui
 
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,7 +17,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.lunaplayer.app.data.LibraryListIdentity
 import com.lunaplayer.app.data.Track
 import com.lunaplayer.app.data.matchesSearch
@@ -100,17 +99,17 @@ internal suspend fun searchQueueIndices(queue: List<Track>, query: String): IntA
 }
 
 @Composable
-internal fun QueueSearchField(state: QueueSearchState, onClose: () -> Unit, onSearchFinished: () -> Unit) {
+internal fun QueueSearchField(state: QueueSearchState, onClose: () -> Unit, onSearchFinished: () -> Unit,
+    modifier: Modifier = Modifier) {
     val requester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     OutlinedTextField(state.query, state::updateQuery,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = StandardScrollContentEnd, bottom = 8.dp)
-            .testTag("Queue search").focusRequester(requester).onFocusChanged {
-                // Initial attachment is unfocused even when restoring an active editor.
-                // Only an actual focus gain starts editing; Done/reset explicitly end it.
-                if (it.isFocused) state.editing = true
-            },
-        singleLine = true, placeholder = { Text("Search this queue") },
+        modifier = modifier.testTag("Queue search").focusRequester(requester).onFocusChanged {
+            // Initial attachment is unfocused even when restoring an active editor.
+            // Only a focus gain starts editing. Done and reset explicitly end it.
+            if (it.isFocused) state.editing = true
+        },
+        singleLine = true, placeholder = { Text("Search this queue", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { Icon(Icons.Rounded.Search, null) },
         trailingIcon = { IconButton({ if (state.query.isEmpty()) onClose() else state.clearQuery() }) {
             Icon(Icons.Rounded.Close, if (state.query.isEmpty()) "Close queue search" else "Clear queue search")

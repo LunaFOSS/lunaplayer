@@ -212,6 +212,61 @@ class FastScrollTest {
         }
     }
 
+    @Test fun shortRailsKeepLabelsReadableAndLeaveRoomForAnySelectedLetter() {
+        for (height in listOf(100f, 118f, 126f, 164f, 230f, 310f, 400f)) {
+            for (font in listOf(1f, 1.8f)) {
+                val labels = AlphabetLabels(alphabet, height, Density(1f, font))
+                assertTrue(labels.textSize >= 12f)
+                assertTrue(labels.radius * 2 >= labels.textSize)
+                for (active in alphabet.symbols.indices) {
+                    val visible = alphabet.symbols.indices.filter { labels.showLabel(it, active) }
+                    assertTrue(active in visible)
+                    assertTrue(visible.size in 2 until alphabet.symbols.size)
+                    assertTrue(labels.center(active) in labels.radius..height - labels.radius)
+                    for ((first, second) in visible.zipWithNext()) {
+                        fun extent(slot: Int) = if (slot == active) labels.radius else labels.textSize / 2
+                        assertTrue(labels.center(second) - labels.center(first) >= extent(first) + extent(second))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun shortDescendingRailScrubsThroughEveryBucketIncludingMarkers() {
+        val symbols = AlphabetIndex.SYMBOLS.reversed()
+        val tracks = symbols.flatMap { symbol -> List(16) { if (symbol == '*') "東京 $it" else "$symbol track $it" } }
+        val descending = AlphabetIndex.build(tracks, descending = true) { it }
+        val events = mutableListOf<HapticFeedbackType>()
+        val feedback = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) { events += hapticFeedbackType }
+        }
+        lateinit var state: LazyListState
+        compose.setContent { LunaTheme(AppSettings()) {
+            CompositionLocalProvider(LocalHapticFeedback provides feedback) {
+                state = rememberLazyListState()
+                Box(Modifier.fillMaxWidth().height(184.dp)) {
+                    LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+                        items(tracks.size) { Text(tracks[it], Modifier.height(48.dp)) }
+                    }
+                    FastScrollBar(state, Modifier.align(Alignment.CenterEnd).fillMaxHeight(), descending)
+                }
+            }
+        } }
+        val rail = compose.onNodeWithContentDescription("Alphabet scrollbar")
+        val actions = rail.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        assertEquals(symbols.map { "Jump to $it" }, actions.map { it.label })
+        rail.performTouchInput {
+            down(Offset(width * .7f, 1f))
+            for (slot in 1..symbols.lastIndex) {
+                moveTo(Offset(width * .7f, 8f + (height - 16f) * (slot + .5f) / symbols.size), delayMillis = 24)
+            }
+        }
+        compose.waitUntil { state.firstVisibleItemIndex == tracks.size - 16 }
+        compose.onNodeWithText("#", substring = false).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(symbols.size, events.size) }
+        rail.performTouchInput { up() }
+    }
+
     @Test fun compactLargeFontRailRetainsEveryLetterActionAndAnUnclippedPopup() {
         lateinit var state: LazyListState
         compose.setContent { LunaTheme(AppSettings()) {

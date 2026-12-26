@@ -48,6 +48,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Content clearance for ordinary page/dialog scrollbars, measured from the rail's edge. */
@@ -178,12 +179,56 @@ private data class ScrollMetrics(
 )
 private data class ScrollRequest(val fraction: Float = 0f, val index: Int? = null)
 
+/** Keep the full #, A–Z, * hit map when the list is short. Sample only the printed labels,
+ * preferring populated sections. The active section always gets a full-size badge. */
+internal class AlphabetLabels(index: AlphabetIndex, private val height: Float, density: Density) {
+    private val inset = with(density) { 8.dp.toPx() }
+    private val step = (height - inset * 2).coerceAtLeast(1f) / index.symbols.size
+    val compact = step < 14f * density.density
+    val textSize = if (compact) 13f * density.density * density.fontScale.coerceIn(1f, 1.2f)
+        else minOf(11f * density.density * density.fontScale.coerceAtMost(1.25f), step * .8f)
+    val radius = if (compact) minOf(11f * density.density, height / 2) else minOf(11f * density.density, step * .52f)
+    private val labels = BooleanArray(index.symbols.size) { !compact }
+    private val markers = BooleanArray(index.symbols.size)
+
+    init {
+        if (compact) {
+            val populated = BooleanArray(labels.size) { index.target(index.symbols[it]) != null }
+            // Anchors stay put during a drag, even when an intermediate letter is selected.
+            for (present in listOf(true, false)) {
+                for (slot in labels.indices) {
+                    if (populated[slot] == present && labels.indices.none { labels[it] && distance(it, slot) < textSize * 1.6f }) {
+                        labels[slot] = true
+                    }
+                }
+            }
+            var lastMarker = -1
+            for (slot in labels.indices) {
+                if (populated[slot] && labels.indices.none { labels[it] && distance(it, slot) < textSize * .6f } &&
+                    (lastMarker < 0 || distance(slot, lastMarker) >= textSize * .4f)) {
+                    markers[slot] = true
+                    lastMarker = slot
+                }
+            }
+        }
+    }
+
+    private fun distance(first: Int, second: Int) = abs(center(first) - center(second))
+    fun center(slot: Int) = (inset + step * (slot + .5f)).coerceIn(radius, height - radius)
+    fun showLabel(slot: Int, active: Int) = !compact || slot == active ||
+        (labels[slot] && distance(slot, active) >= radius + textSize * .55f)
+    fun showMarker(slot: Int, active: Int) = markers[slot] && distance(slot, active) >= radius + textSize * .2f
+}
+
 /** Geometry is independent of whichever row/card is visible: mixed-height appearance
  * sections must not resize the thumb while the user is holding it. */
-private fun scrollbarBounds(width: Float, height: Float, density: Float, alphabetical: Boolean, libraryStyle: Boolean, fraction: Float): Rect {
+private fun scrollbarBounds(width: Float, height: Float, density: Float, labels: AlphabetLabels?, libraryStyle: Boolean, fraction: Float): Rect {
     val top = 8f * density
     val trackHeight = (height - top * 2).coerceAtLeast(1f)
-    if (alphabetical) return Rect(width - 26f * density, top, width - 2f * density, top + trackHeight)
+    if (labels != null) {
+        if (labels.compact) return Rect(width - 32f * density, 0f, width - 2f * density, height)
+        return Rect(width - 26f * density, top, width - 2f * density, top + trackHeight)
+    }
     val thumbHeight = (56f * density).coerceAtMost(trackHeight)
     val y = top + (trackHeight - thumbHeight) * fraction.coerceIn(0f, 1f)
     return if (libraryStyle) Rect(width - 7f * density, y, width - 3f * density, y + thumbHeight)
@@ -219,9 +264,11 @@ private fun ScrollRail(
     val gestureInset = with(density) { 8.dp.toPx() }
     val hitLeeway = with(density) { (if (libraryRail) 2.dp else 3.dp).toPx() }
     val fractionNow = if (dragging) dragFraction else metrics.position.coerceIn(0f, 1f)
-    val drawnBounds = scrollbarBounds(railWidth.toFloat(), railHeight.toFloat(), density.density, index != null, libraryRail, fractionNow)
-    val hitBounds = Rect(drawnBounds.left - hitLeeway, drawnBounds.top - hitLeeway,
-        drawnBounds.right + hitLeeway, drawnBounds.bottom + hitLeeway)
+    val labels = remember(index, railHeight, density) { index?.let { AlphabetLabels(it, railHeight.toFloat(), density) } }
+    val drawnBounds = scrollbarBounds(railWidth.toFloat(), railHeight.toFloat(), density.density, labels, libraryRail, fractionNow)
+    val verticalLeeway = if (labels?.compact == true) 0f else hitLeeway
+    val hitBounds = Rect(drawnBounds.left - hitLeeway, drawnBounds.top - verticalLeeway,
+        drawnBounds.right + hitLeeway, drawnBounds.bottom + verticalLeeway)
     val latestDrawnBounds by rememberUpdatedState(drawnBounds)
     val latestHitBounds by rememberUpdatedState(hitBounds)
     val latestPosition by rememberUpdatedState(metrics.position.coerceIn(0f, 1f))
@@ -260,21 +307,25 @@ private fun ScrollRail(
                 }
             }) {
             // Modifier.offset mirrors the touch target in RTL. Canvas coordinates are physical.
-            val logical = scrollbarBounds(size.width, size.height, density.density, index != null, libraryRail, fractionNow)
+            val logical = scrollbarBounds(size.width, size.height, density.density, labels, libraryRail, fractionNow)
             val bounds = if (layoutDirection == LayoutDirection.Rtl) {
                 Rect(size.width - logical.right, logical.top, size.width - logical.left, logical.bottom)
             } else logical
-            if (index != null) {
+            if (index != null && labels != null) {
                 val x = bounds.center.x
+                val active = index.symbols.indexOfFirst { it == currentLetter?.firstOrNull() }
                 drawRoundRect(railColor.copy(alpha = if (dragging) .96f else .6f),
-                    bounds.topLeft, bounds.size, CornerRadius(12.dp.toPx()))
-                val slotHeight = bounds.height / index.symbols.size
-                textPaint.textSize = minOf(11.dp.toPx() * density.fontScale.coerceAtMost(1.25f), slotHeight * .8f)
+                    bounds.topLeft, bounds.size, CornerRadius(bounds.width / 2))
+                textPaint.textSize = labels.textSize
                 index.symbols.forEachIndexed { slot, symbol ->
-                    val y = bounds.top + slotHeight * (slot + .5f)
-                    val selected = currentLetter == symbol.toString()
+                    val selected = slot == active
+                    val y = labels.center(slot)
+                    if (!labels.showLabel(slot, active)) {
+                        if (labels.showMarker(slot, active)) drawCircle(muted.copy(alpha = .55f), 1.2.dp.toPx(), Offset(x, y))
+                        return@forEachIndexed
+                    }
                     val present = index.target(symbol) != null
-                    if (selected) drawCircle(primary, minOf(11.dp.toPx(), slotHeight * .52f), Offset(x, y))
+                    if (selected) drawCircle(primary, labels.radius, Offset(x, y))
                     textPaint.color = (if (selected) onPrimary else muted.copy(alpha = if (present) .95f else .28f)).toArgb()
                     textPaint.isFakeBoldText = selected || present
                     drawIntoCanvas { it.nativeCanvas.drawText(symbol.toString(), x,
@@ -330,13 +381,12 @@ private fun ScrollRail(
                 })
         }
         val bubbleSize = with(density) { 56.dp.roundToPx() }
-        val popupFraction = if (index != null && popupLetter != null)
-            (index.symbols.indexOf(popupLetter!!.first()).coerceAtLeast(0) + .5f) / index.symbols.size
-            else 0f
+        val popupCenter = if (index != null && labels != null && popupLetter != null)
+            labels.center(index.symbols.indexOf(popupLetter!!.first()).coerceAtLeast(0)) else 0f
         AnimatedVisibility(dragging && index != null && popupLetter != null,
             Modifier.align(Alignment.TopEnd).offset {
-                IntOffset(-with(density) { 38.dp.roundToPx() },
-                    (popupFraction * railHeight - bubbleSize / 2).roundToInt().coerceIn(0, (railHeight - bubbleSize).coerceAtLeast(0)))
+                IntOffset(-with(density) { (if (labels?.compact == true) 44.dp else 38.dp).roundToPx() },
+                    (popupCenter - bubbleSize / 2).roundToInt().coerceIn(0, (railHeight - bubbleSize).coerceAtLeast(0)))
             }, enter = fadeIn(tween(80)), exit = fadeOut(tween(100))) {
             Surface(Modifier.testTag("Scrollbar letter popup"), shape = RoundedCornerShape(18.dp),
                 color = primary, contentColor = onPrimary, shadowElevation = 3.dp) {
