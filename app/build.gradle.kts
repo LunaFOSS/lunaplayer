@@ -94,7 +94,7 @@ dependencies {
     implementation("androidx.media3:media3-inspector:1.11.0")
     // Source-retained annotations used by the maintained Media3 audio-sink fork.
     compileOnly("com.google.errorprone:error_prone_annotations:2.28.0")
-    compileOnly("org.checkerframework:checker-qual:3.43.0")
+    compileOnly("org.checkerframework:checker-qual:4.5.0")
     implementation("net.jthink:jaudiotagger:3.0.1")
     implementation("com.google.re2j:re2j:1.8")
     testImplementation("junit:junit:4.13.2")
