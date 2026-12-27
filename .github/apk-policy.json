@@ -1,0 +1,13 @@
+{
+  "package": "com.lunaplayer.app",
+  "permissions": {
+    "android.permission.FOREGROUND_SERVICE": null,
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": null,
+    "android.permission.MODIFY_AUDIO_SETTINGS": null,
+    "android.permission.READ_EXTERNAL_STORAGE": 32,
+    "android.permission.READ_MEDIA_AUDIO": null,
+    "android.permission.WAKE_LOCK": null,
+    "android.permission.WRITE_EXTERNAL_STORAGE": 28,
+    "com.lunaplayer.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION": null
+  }
+}

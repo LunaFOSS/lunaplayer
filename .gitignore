@@ -34,3 +34,10 @@ signing.properties
 .env
 .env.*
 !.env.example
+
+# Local signing material and generated files
+*.base64
+*.pkcs12
+*.bks
+*.private
+*.idsig

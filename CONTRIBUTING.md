@@ -60,6 +60,8 @@ The helper prompts for hidden passwords and uses a single-use Gradle process. Fo
 | `LUNA_KEY_ALIAS` | Signing entry alias |
 | `LUNA_KEY_PASSWORD` | Entry password, also required if it matches the store password |
 
+Optionally set the Actions repository variable `LUNA_CERT_SHA256` to the independently recorded SHA-256 fingerprint of this app’s signing certificate. Use hex digits with or without colons. When set, the job stops before signing if the certificate differs.
+
 CI runs on pushes and pull requests. It verifies cached Robolectric downloads and retries transient repository failures using a second Maven Central endpoint. Pushes can reuse a successful verification for the same commit from this repository. Pull requests never sign releases.
 
 The tag job downloads the verified unsigned APK, build metadata, commit ID, source archive and mapping. It checks the commit, package, version and alignment, signs outside Gradle and verifies the certificate. Only the signing step receives the keystore secrets. The job checks the tag again before creating a draft. Review all five files together.
@@ -71,3 +73,18 @@ The tag job downloads the verified unsigned APK, build metadata, commit ID, sour
 | `LunaPlayer-<version>-signing-certificate.txt` | Certificate details and fingerprints |
 | `LunaPlayer-<version>-mapping.txt` | R8 mapping for decoding stack traces |
 | `LunaPlayer-<version>-source.zip` | Build sources, wrapper, notices and Jaudiotagger sources |
+
+<!-- luna-tools begin -->
+## Shared maintenance
+
+This checkout builds independently. You can propose changes here without a second checkout.
+The LunaFOSS maintainers sync the Gradle and Robolectric CI helpers, their download tests,
+the APK checker and the Dependabot configuration from `luna-tools`. Run
+`bash .github/scripts/test-ci.sh` after editing the scripts.
+
+When updating dependencies, review licenses, notices and the final APK permissions.
+After building the unsigned release with `ANDROID_HOME` set, run
+`python3 .github/scripts/check-apk.py app/build/outputs/apk/release/app-release-unsigned.apk`.
+Explain any permission change in the pull request and update `.github/apk-policy.json`
+only after verifying why the installed app needs it.
+<!-- luna-tools end -->
